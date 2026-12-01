@@ -136,6 +136,49 @@ function Get-ZigVersion([string]$Exe) {
     }
 }
 
+function Fetch-FileResilient([string]$Url, [string]$OutFile) {
+    # Resumable, retrying download; returns $true on success. Prefers
+    # curl.exe (ships with Windows 10/11): -C - resumes a partial file
+    # across attempts, so a dropped connection no longer kills the
+    # build. Falls back to Invoke-WebRequest retries; IWR cannot
+    # resume, so each of its attempts starts from a clean file.
+    $curl = Get-Command 'curl.exe' -ErrorAction SilentlyContinue
+    if ($curl) {
+        for ($attempt = 1; $attempt -le 4; $attempt++) {
+            if ($attempt -gt 1) {
+                Write-Host "Retrying the download (attempt $attempt of 4)..."
+                Start-Sleep -Seconds 3
+            }
+            $code = 1
+            try {
+                & $curl.Source -L -C - --retry 5 --retry-delay 3 --connect-timeout 30 -o $OutFile $Url
+                $code = $LASTEXITCODE
+            } catch {
+                Write-Host "curl attempt $attempt could not run: $($_.Exception.Message)"
+            }
+            if ($code -eq 0 -and (Test-Path -LiteralPath $OutFile)) { return $true }
+            Write-Host "curl attempt $attempt failed (exit code $code)."
+        }
+        return $false
+    }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    for ($attempt = 1; $attempt -le 4; $attempt++) {
+        if ($attempt -gt 1) {
+            Write-Host "Retrying the download (attempt $attempt of 4)..."
+            Start-Sleep -Seconds 3
+        }
+        if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force }
+        try {
+            Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing
+            if (Test-Path -LiteralPath $OutFile) { return $true }
+            Write-Host "Download attempt $attempt produced no file."
+        } catch {
+            Write-Host "Download attempt $attempt failed: $($_.Exception.Message)"
+        }
+    }
+    return $false
+}
+
 $sharedCacheBase = $null
 foreach ($base in @($env:ProgramData, $env:LOCALAPPDATA)) {
     if (-not $base) { continue }
@@ -175,7 +218,7 @@ if (-not $zigExe -and ((Get-ZigVersion $legacyZigExe) -eq $zigVersion)) {
     }
 }
 
-# (3) Download (hash-verified) into the shared cache.
+# (3) Download (resumable/retrying, hash-verified) into the shared cache.
 if (-not $zigExe) {
     if (-not $sharedCacheBase) { Fail 'no writable per-machine cache location (ProgramData / LocalAppData) for the Zig toolchain' }
     $zipPath = Join-Path $sharedCacheBase $zigZipName
@@ -188,11 +231,19 @@ if (-not $zigExe) {
     }
     if (-not (Test-Path -LiteralPath $zipPath)) {
         Write-Host "Downloading $zigUrl"
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -Uri $zigUrl -OutFile $zipPath -UseBasicParsing
+        if (-not (Fetch-FileResilient $zigUrl $zipPath)) { Fail 'Zig download failed after repeated attempts (check the connection and run the build again)' }
     }
     $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($hash -ne $zigSha256) { Fail "Zig zip SHA256 mismatch (got $hash)" }
+    if ($hash -ne $zigSha256) {
+        # A corrupt or truncated zip (e.g. one left behind by an
+        # interrupted earlier run) is deleted and fetched once more
+        # from scratch; the pinned hash remains the final gate.
+        Write-Host "Zig zip SHA256 mismatch (got $hash); deleting it and downloading once more."
+        Remove-Item -LiteralPath $zipPath -Force
+        if (-not (Fetch-FileResilient $zigUrl $zipPath)) { Fail 'Zig download failed after repeated attempts (check the connection and run the build again)' }
+        $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($hash -ne $zigSha256) { Fail "Zig zip SHA256 mismatch after a fresh download (got $hash)" }
+    }
     Write-Host 'Zig zip SHA256 verified.'
     if (Test-Path -LiteralPath $cacheZigDir) { Remove-Item -LiteralPath $cacheZigDir -Recurse -Force }
     $extractDir = Join-Path $sharedCacheBase $zigExtractName
