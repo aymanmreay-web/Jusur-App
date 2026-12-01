@@ -2,8 +2,10 @@
 #
 # Steps, each verified, honest exit code on any failure:
 #   1. Compile Jusur.exe with the .NET Framework C# compiler (x64).
-#   2. Download the pinned Zig toolchain (SHA256-verified) if absent, and
-#      compile JusurHook64.dll + JusurHook32.dll from the product's own C.
+#   2. Resolve the pinned Zig toolchain from the per-machine shared cache
+#      (%ProgramData%\Jusur\build-cache; SHA256-verified download only on
+#      first use on a machine), and compile JusurHook64.dll +
+#      JusurHook32.dll from the product's own C.
 #   3. Smoke-check both DLLs (PE header + JusurHookVersion export string).
 #   4. Run Jusur.exe --selftest; the build stops unless it fully passes.
 #   5. Package dist\Jusur-Setup-1.0.2.exe with Inno Setup and write its
@@ -101,12 +103,90 @@ Write-Host "OK: $exePath"
 
 # ---------------------------------------------------------------- 2. Hook DLLs
 Step "Preparing Zig $zigVersion (pinned, hash-verified)"
-$zigDir = Join-Path $toolsDir 'zig-x86_64-windows-0.17.1'
-$zigExe = Join-Path $zigDir 'zig.exe'
-if (-not (Test-Path $zigExe)) {
-    New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
-    $zipPath = Join-Path $toolsDir $zigZipName
-    if (-not (Test-Path $zipPath)) {
+
+# The toolchain is cached PER MACHINE, not per clone: the first build on
+# a machine downloads it once into %ProgramData%\Jusur\build-cache (or
+# %LocalAppData%\Jusur\build-cache when ProgramData is not writable) and
+# every later clone on the same machine reuses it. The in-tree tools\
+# copy from older builds is honored as a legacy fallback and, when used,
+# seeds the shared cache so the next clone skips the download too.
+$zigExtractName = 'zig-x86_64-windows-' + $zigVersion
+
+function Test-DirWritable([string]$Path) {
+    try {
+        New-Item -ItemType Directory -Force -Path $Path | Out-Null
+        $probe = Join-Path $Path '.jusur-write-probe'
+        [IO.File]::WriteAllText($probe, 'ok')
+        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Get-ZigVersion([string]$Exe) {
+    # Version reported by an extracted zig.exe, or '' when unusable.
+    if (-not (Test-Path -LiteralPath $Exe)) { return '' }
+    try {
+        $out = & $Exe version 2>$null
+        if ($LASTEXITCODE -ne 0) { return '' }
+        return ([string]($out | Select-Object -First 1)).Trim()
+    } catch {
+        return ''
+    }
+}
+
+$sharedCacheBase = $null
+foreach ($base in @($env:ProgramData, $env:LOCALAPPDATA)) {
+    if (-not $base) { continue }
+    $candidate = Join-Path $base 'Jusur\build-cache'
+    if (Test-DirWritable $candidate) { $sharedCacheBase = $candidate; break }
+}
+$cacheZigDir = $null
+$cacheZigExe = $null
+if ($sharedCacheBase) {
+    $cacheZigDir = Join-Path $sharedCacheBase ('zig-' + $zigVersion)
+    $cacheZigExe = Join-Path $cacheZigDir 'zig.exe'
+}
+
+$legacyZigDir = Join-Path $toolsDir $zigExtractName
+$legacyZigExe = Join-Path $legacyZigDir 'zig.exe'
+
+$zigExe = $null
+
+# (1) Shared per-machine cache.
+if ($cacheZigExe -and ((Get-ZigVersion $cacheZigExe) -eq $zigVersion)) {
+    $zigExe = $cacheZigExe
+    Write-Host ("Zig {0}: reusing the shared cache (no download)." -f $zigVersion)
+}
+
+# (2) Legacy in-tree copy; seed the shared cache from it for next time.
+if (-not $zigExe -and ((Get-ZigVersion $legacyZigExe) -eq $zigVersion)) {
+    $zigExe = $legacyZigExe
+    Write-Host ("Zig {0}: reusing this tree's existing copy." -f $zigVersion)
+    if ($cacheZigDir -and -not (Test-Path -LiteralPath $cacheZigExe)) {
+        try {
+            New-Item -ItemType Directory -Force -Path $cacheZigDir | Out-Null
+            Copy-Item -Path (Join-Path $legacyZigDir '*') -Destination $cacheZigDir -Recurse -Force
+            Write-Host "Seeded the shared cache: $cacheZigDir"
+        } catch {
+            Write-Host "Warning: could not seed the shared cache ($($_.Exception.Message)); the next clone will download Zig again."
+        }
+    }
+}
+
+# (3) Download (hash-verified) into the shared cache.
+if (-not $zigExe) {
+    if (-not $sharedCacheBase) { Fail 'no writable per-machine cache location (ProgramData / LocalAppData) for the Zig toolchain' }
+    $zipPath = Join-Path $sharedCacheBase $zigZipName
+    if (-not (Test-Path -LiteralPath $zipPath)) {
+        $legacyZip = Join-Path $toolsDir $zigZipName
+        if (Test-Path -LiteralPath $legacyZip) {
+            Copy-Item -LiteralPath $legacyZip -Destination $zipPath -Force
+            Write-Host "Reusing the Zig zip already present in this tree: $legacyZip"
+        }
+    }
+    if (-not (Test-Path -LiteralPath $zipPath)) {
         Write-Host "Downloading $zigUrl"
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         Invoke-WebRequest -Uri $zigUrl -OutFile $zipPath -UseBasicParsing
@@ -114,9 +194,16 @@ if (-not (Test-Path $zigExe)) {
     $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($hash -ne $zigSha256) { Fail "Zig zip SHA256 mismatch (got $hash)" }
     Write-Host 'Zig zip SHA256 verified.'
-    Expand-Archive -Path $zipPath -DestinationPath $toolsDir -Force
+    if (Test-Path -LiteralPath $cacheZigDir) { Remove-Item -LiteralPath $cacheZigDir -Recurse -Force }
+    $extractDir = Join-Path $sharedCacheBase $zigExtractName
+    if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force }
+    Expand-Archive -Path $zipPath -DestinationPath $sharedCacheBase -Force
+    Move-Item -LiteralPath $extractDir -Destination $cacheZigDir
+    if ((Get-ZigVersion $cacheZigExe) -ne $zigVersion) { Fail 'zig.exe in the shared cache did not report the pinned version after extraction' }
+    $zigExe = $cacheZigExe
+    Write-Host ("Zig {0} cached at {1}" -f $zigVersion, $cacheZigDir)
 }
-if (-not (Test-Path $zigExe)) { Fail 'zig.exe not found after extraction' }
+if (-not $zigExe -or -not (Test-Path -LiteralPath $zigExe)) { Fail 'zig.exe not found after toolchain preparation' }
 
 Step 'Compiling JusurHook64.dll + JusurHook32.dll'
 $hookSrc = Join-Path $srcDir 'native\hook\JusurHook.c'
