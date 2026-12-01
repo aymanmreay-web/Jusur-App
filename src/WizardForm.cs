@@ -1,0 +1,340 @@
+// Jusur — first-run wizard. Every step is a REAL check against the live
+// system (admin, data-dir ACL, proxy password, engine, proxy authentication
+// handshake, firewall rules read-back, hook deployment, tunnel exit). A
+// step shows ✓ only when the check itself passed.
+using System;
+using System.Drawing;
+using System.Security.Principal;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace Jusur
+{
+    public sealed class WizardForm : Form
+    {
+        private readonly JusurConfig _cfg;
+        private readonly AppManager _manager;
+        private ListView _steps;
+        private TextBox _password;
+        private Button _runButton;
+        private Button _finishButton;
+        private bool[] _results = new bool[8];
+        private bool _running;
+
+        private static readonly string[] StepNames = new string[]
+        {
+            "صلاحيات المسؤول",
+            "مجلد البيانات وصلاحياته",
+            "كلمة سر البروكسي",
+            "محرك البروكسي يعمل",
+            "مصادقة البروكسي (مصافحة حقيقية)",
+            "قواعد جدار الحماية",
+            "نشر محوّل جسور",
+            "فحص النفق والخروج"
+        };
+
+        public WizardForm(JusurConfig cfg, AppManager manager)
+        {
+            _cfg = cfg;
+            _manager = manager;
+            Text = "معالج إعداد جسور";
+            RightToLeft = RightToLeft.Yes;
+            RightToLeftLayout = true;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterParent;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ClientSize = new Size(640, 520);
+            MinimumSize = new Size(640, 520);
+            Font = UiFonts.Get(10f, FontStyle.Regular);
+            BuildLayout();
+        }
+
+        // ListView column widths are NOT scaled by form autoscaling, so
+        // they are multiplied by the live DPI factor explicitly.
+        private static float DpiScale()
+        {
+            try
+            {
+                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                    return g.DpiX / 96f;
+            }
+            catch { return 1f; }
+        }
+
+        private void BuildLayout()
+        {
+            TableLayoutPanel root = new TableLayoutPanel();
+            root.Dock = DockStyle.Fill;
+            root.Padding = new Padding(16);
+            root.ColumnCount = 1;
+            root.RowCount = 5;
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // intro
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); // steps
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // password label
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // password row
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // buttons
+            Controls.Add(root);
+
+            Label intro = new Label();
+            intro.Text = "يتحقق المعالج من كل طبقة فعلياً قبل اعتمادها. لن يُعلَّم أي بند بنجاح ما لم ينجح فحصه الحقيقي.";
+            intro.AutoSize = true;   // wraps to the row width; the row grows
+            intro.Dock = DockStyle.Fill;
+            root.Controls.Add(intro, 0, 0);
+
+            _steps = new ListView();
+            _steps.View = View.Details;
+            _steps.FullRowSelect = true;
+            _steps.GridLines = true;
+            _steps.Dock = DockStyle.Fill;
+            _steps.MinimumSize = new Size(0, 200);
+            float dpi = DpiScale();
+            _steps.Columns.Add("الحالة", (int)(64 * dpi));
+            _steps.Columns.Add("الخطوة", (int)(200 * dpi));
+            _steps.Columns.Add("التفاصيل", (int)(316 * dpi));
+            foreach (string n in StepNames)
+            {
+                ListViewItem item = new ListViewItem("—");
+                item.SubItems.Add(n);
+                item.SubItems.Add("");
+                _steps.Items.Add(item);
+            }
+            root.Controls.Add(_steps, 0, 1);
+
+            Label pwLabel = new Label();
+            pwLabel.Text = "كلمة سر البروكسي (اتركها فارغة لتُولَّد تلقائياً وتُعرض هنا):";
+            pwLabel.AutoSize = true;
+            pwLabel.Dock = DockStyle.Fill;
+            pwLabel.Padding = new Padding(0, 8, 0, 4);
+            root.Controls.Add(pwLabel, 0, 2);
+
+            TableLayoutPanel pwRow = new TableLayoutPanel();
+            pwRow.Dock = DockStyle.Fill;
+            pwRow.AutoSize = true;
+            pwRow.ColumnCount = 2;
+            pwRow.RowCount = 1;
+            pwRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            pwRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            pwRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            pwRow.Margin = new Padding(0);
+            _password = new TextBox();
+            _password.Dock = DockStyle.Fill;
+            _password.Margin = new Padding(0, 2, 6, 2);
+            pwRow.Controls.Add(_password, 0, 0);
+            Button gen = new Button();
+            gen.Text = "توليد";
+            gen.AutoSize = true;
+            gen.MinimumSize = new Size(84, 30);
+            gen.Margin = new Padding(0);
+            gen.Click += delegate { _password.Text = GeneratePassword(); };
+            pwRow.Controls.Add(gen, 1, 0);
+            root.Controls.Add(pwRow, 0, 3);
+
+            FlowLayoutPanel buttons = new FlowLayoutPanel();
+            buttons.FlowDirection = FlowDirection.RightToLeft;
+            buttons.WrapContents = false;
+            buttons.AutoSize = true;
+            buttons.Dock = DockStyle.Fill;
+            buttons.Padding = new Padding(0, 10, 0, 0);
+            buttons.Margin = new Padding(0);
+            _runButton = new Button();
+            _runButton.Text = "تشغيل الفحص";
+            _runButton.AutoSize = true;
+            _runButton.MinimumSize = new Size(150, 40);
+            _runButton.Margin = new Padding(0, 0, 8, 0);
+            _runButton.BackColor = UiColors.Blue;
+            _runButton.ForeColor = Color.White;
+            _runButton.FlatStyle = FlatStyle.Flat;
+            _runButton.Click += delegate { RunChecks(); };
+            buttons.Controls.Add(_runButton);
+
+            _finishButton = new Button();
+            _finishButton.Text = "إنهاء الإعداد";
+            _finishButton.AutoSize = true;
+            _finishButton.MinimumSize = new Size(150, 40);
+            _finishButton.Margin = new Padding(0, 0, 8, 0);
+            _finishButton.BackColor = UiColors.Green;
+            _finishButton.ForeColor = Color.White;
+            _finishButton.FlatStyle = FlatStyle.Flat;
+            _finishButton.Enabled = false;
+            _finishButton.Click += delegate { Finish(); };
+            buttons.Controls.Add(_finishButton);
+
+            Button close = new Button();
+            close.Text = "إغلاق";
+            close.AutoSize = true;
+            close.MinimumSize = new Size(100, 40);
+            close.Margin = new Padding(0);
+            close.Click += delegate { Close(); };
+            buttons.Controls.Add(close);
+            root.Controls.Add(buttons, 0, 4);
+        }
+
+        private static string GeneratePassword()
+        {
+            const string chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+            Random rng = new Random();
+            char[] buf = new char[16];
+            for (int i = 0; i < buf.Length; i++) buf[i] = chars[rng.Next(chars.Length)];
+            return new string(buf);
+        }
+
+        private void SetStep(int idx, bool ok, string detail)
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke((Action)delegate { SetStep(idx, ok, detail); });
+                return;
+            }
+            _results[idx] = ok;
+            ListViewItem item = _steps.Items[idx];
+            item.Text = ok ? "✓" : "✕";
+            item.ForeColor = ok ? UiColors.OkFg : UiColors.ErrFg;
+            item.SubItems[2].Text = detail ?? "";
+            bool all = true;
+            foreach (bool b in _results) if (!b) all = false;
+            _finishButton.Enabled = all && !_running;
+        }
+
+        // Amber middle state: the layer itself works, but an outside
+        // service deferred the final confirmation. Counts as satisfied so
+        // the wizard is not failed by someone else's busy service.
+        private void SetStepWarn(int idx, string detail)
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke((Action)delegate { SetStepWarn(idx, detail); });
+                return;
+            }
+            _results[idx] = true;
+            ListViewItem item = _steps.Items[idx];
+            item.Text = "!";
+            item.ForeColor = UiColors.WarnFg;
+            item.SubItems[2].Text = detail ?? "";
+            bool all = true;
+            foreach (bool b in _results) if (!b) all = false;
+            _finishButton.Enabled = all && !_running;
+        }
+
+        private void RunChecks()
+        {
+            if (_running) return;
+            _running = true;
+            _runButton.Enabled = false;
+            _finishButton.Enabled = false;
+            for (int i = 0; i < _results.Length; i++) _results[i] = false;
+            string passwordInput = _password.Text;
+            Thread t = new Thread(delegate ()
+            {
+                try { RunChecksWorker(passwordInput); }
+                finally
+                {
+                    _running = false;
+                    BeginInvoke((Action)delegate
+                    {
+                        _runButton.Enabled = true;
+                        bool all = true;
+                        foreach (bool b in _results) if (!b) all = false;
+                        _finishButton.Enabled = all;
+                    });
+                }
+            }) { IsBackground = true };
+            t.Start();
+        }
+
+        private void RunChecksWorker(string passwordInput)
+        {
+            // 1 — admin
+            bool admin = false;
+            try
+            {
+                WindowsPrincipal p = new WindowsPrincipal(WindowsIdentity.GetCurrent());
+                admin = p.IsInRole(WindowsBuiltInRole.Administrator);
+            }
+            catch { }
+            SetStep(0, admin, admin ? "يعمل بصلاحيات المسؤول" : "التطبيق لا يعمل كمسؤول");
+
+            // 2 — data dir + ACL
+            string aclErr;
+            bool acl = AclHelper.SetDataDirAcl(_cfg.DataDir, out aclErr) && AclHelper.CheckDataDirAcl(_cfg.DataDir);
+            SetStep(1, acl, acl ? _cfg.DataDir : aclErr);
+
+            // 3 — proxy password
+            try
+            {
+                string pw = string.IsNullOrEmpty(passwordInput) ? GeneratePassword() : passwordInput;
+                if (string.IsNullOrEmpty(passwordInput))
+                {
+                    BeginInvoke((Action)delegate { _password.Text = pw; });
+                }
+                _cfg.SetProxyPassword(pw);
+                _cfg.Save();
+                bool roundTrip = _cfg.GetProxyPassword() == pw;
+                SetStep(2, roundTrip, roundTrip ? "محفوظة مشفّرة (DPAPI) على هذا الجهاز" : "فشل التحقق من الحفظ");
+                if (!roundTrip) return;
+            }
+            catch (Exception ex) { SetStep(2, false, ex.Message); return; }
+
+            // 4 — engine running (restart so it picks up the new password)
+            _manager.ApplyConfigChanges();
+            bool eng = _manager.Engine.IsRunning;
+            SetStep(3, eng, eng ? "يستمع على " + _cfg.SocksPort + "/" + _cfg.HttpPort : _manager.Engine.LastError);
+
+            // 5 — real authentication handshake against our own engine
+            string authErr = TunnelChecker.TestProxyAuth(_cfg);
+            SetStep(4, authErr.Length == 0, authErr.Length == 0 ? "قبل المحرك بيانات الاعتماد" : authErr);
+
+            // 6 — firewall rules, verified by reading them back
+            string fwErr;
+            bool fw = _manager.Firewall.ApplyProxyInboundBlock(out fwErr) && _manager.Firewall.VerifyInboundBlock();
+            string fwDetail = fw ? "قاعدة حظر الوارد مؤكدة" : fwErr;
+            if (fw && _cfg.LockEnabled)
+            {
+                WaPackage beta = Packages.Find("beta");
+                WaPackage normal = Packages.Find("normal");
+                if (beta == null && normal == null)
+                {
+                    fwDetail += " — واتساب غير مثبّت: سيُقفل عند أول تشغيل";
+                }
+                else
+                {
+                    System.Collections.Generic.List<System.Net.IPAddress> allowed =
+                        new System.Collections.Generic.List<System.Net.IPAddress> { System.Net.IPAddress.Loopback };
+                    if (beta != null)
+                    {
+                        string e2;
+                        bool okB = _manager.Firewall.ApplyPackageLock(beta, allowed, out e2) && _manager.Firewall.VerifyPackageLock(beta);
+                        if (!okB) { fw = false; fwDetail = "قفل بيتا: " + e2; }
+                    }
+                    if (fw && normal != null)
+                    {
+                        string e3;
+                        bool okN = _manager.Firewall.ApplyPackageLock(normal, allowed, out e3) && _manager.Firewall.VerifyPackageLock(normal);
+                        if (!okN) { fw = false; fwDetail = "قفل العادي: " + e3; }
+                    }
+                    if (fw) fwDetail = "أقفال الحزم مؤكدة بالقراءة الراجعة";
+                }
+            }
+            SetStep(5, fw, fwDetail);
+
+            // 7 — hook deployment
+            bool hook = _manager.Hooks.Deploy();
+            SetStep(6, hook, hook ? "المكتبتان وملف الإعداد في " + _manager.Hooks.HookDir : _manager.Hooks.LastError);
+
+            // 8 — tunnel
+            TunnelResult tr = _manager.CheckTunnelNow();
+            if (tr.Ok) SetStep(7, true, "الخروج " + tr.Country + " — " + tr.Ip);
+            else if (tr.RateLimited) SetStepWarn(7, "النفق يعمل — التحقق من الخروج مؤجّل لازدحام الخدمة");
+            else SetStep(7, false, tr.Error);
+        }
+
+        private void Finish()
+        {
+            _cfg.FirstRunCompleted = true;
+            try { _cfg.Save(); } catch { }
+            _manager.Events.Add("wizard_completed", "ok", "", "");
+            Close();
+        }
+    }
+}

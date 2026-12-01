@@ -1,0 +1,212 @@
+# Jusur clean build (build-time only; the product itself is compiled code).
+#
+# Steps, each verified, honest exit code on any failure:
+#   1. Compile Jusur.exe with the .NET Framework C# compiler (x64).
+#   2. Download the pinned Zig toolchain (SHA256-verified) if absent, and
+#      compile JusurHook64.dll + JusurHook32.dll from the product's own C.
+#   3. Smoke-check both DLLs (PE header + JusurHookVersion export string).
+#   4. Run Jusur.exe --selftest; the build stops unless it fully passes.
+#   5. Package dist\Jusur-Setup-1.0.2.exe with Inno Setup and write its
+#      SHA256 next to it.
+#
+# Run from anywhere:  powershell -ExecutionPolicy Bypass -File installer\build-setup.ps1
+
+$ErrorActionPreference = 'Stop'
+
+$installerDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$root         = Split-Path -Parent $installerDir
+$srcDir       = Join-Path $root 'src'
+$buildDir     = Join-Path $root 'build'
+$hookOutDir   = Join-Path $buildDir 'hook'
+$distDir      = Join-Path $root 'dist'
+$toolsDir     = Join-Path $root 'tools'
+$exePath      = Join-Path $buildDir 'Jusur.exe'
+
+$zigVersion = '0.17.1'
+$zigZipName = 'zig-x86_64-windows-0.17.1.zip'
+$zigUrl     = 'https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip'
+$zigSha256  = 'b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e'
+
+function Fail([string]$Message) {
+    Write-Host ''
+    Write-Host "BUILD FAILED: $Message"
+    exit 1
+}
+
+function Step([string]$Message) {
+    Write-Host ''
+    Write-Host "== $Message"
+}
+
+function Assert-NativeOk([string]$What) {
+    if ($LASTEXITCODE -ne 0) { Fail "$What exited with code $LASTEXITCODE" }
+}
+
+# ---------------------------------------------------------------- 0. Brand assets
+# The published tree carries the binary brand assets (icons, fonts,
+# logos) as base64 companions (<file>.b64) sitting next to where the
+# real files belong, because the publishing channel moves text only.
+# Materialize any missing binary from its companion before building;
+# a clone that already has the real files is left untouched.
+Step 'Materializing brand assets'
+$assetsDir = Join-Path $root 'assets'
+if (Test-Path $assetsDir) {
+    $b64Files = @(Get-ChildItem -Path $assetsDir -Recurse -Filter '*.b64')
+    foreach ($b64 in $b64Files) {
+        $target = $b64.FullName.Substring(0, $b64.FullName.Length - 4)
+        if (-not (Test-Path $target)) {
+            $text = [IO.File]::ReadAllText($b64.FullName)
+            [IO.File]::WriteAllBytes($target, [Convert]::FromBase64String($text))
+            Write-Host "Materialized $target"
+        }
+    }
+}
+
+# ---------------------------------------------------------------- 1. Jusur.exe
+Step 'Compiling Jusur.exe'
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path $csc)) {
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+}
+if (-not (Test-Path $csc)) { Fail 'csc.exe not found (.NET Framework 4.x compiler is required)' }
+
+New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
+New-Item -ItemType Directory -Force -Path $hookOutDir | Out-Null
+
+$srcFiles = Get-ChildItem -Path $srcDir -Filter '*.cs' | ForEach-Object { $_.FullName }
+if ($srcFiles.Count -eq 0) { Fail 'no C# sources found under src\' }
+
+$cscArgs = @(
+    '/nologo',
+    '/target:winexe',
+    '/platform:x64',
+    '/optimize+',
+    '/langversion:5',
+    ('/win32icon:' + (Join-Path $root 'assets\icons\jusur-app.ico')),
+    ('/win32manifest:' + (Join-Path $srcDir 'app.manifest')),
+    '/reference:System.dll',
+    '/reference:System.Core.dll',
+    '/reference:System.Drawing.dll',
+    '/reference:System.Windows.Forms.dll',
+    '/reference:System.Security.dll',
+    '/reference:System.Xml.dll',
+    '/reference:Microsoft.CSharp.dll',
+    ('/out:' + $exePath)
+) + $srcFiles
+
+& $csc $cscArgs
+Assert-NativeOk 'csc'
+if (-not (Test-Path $exePath)) { Fail 'Jusur.exe was not produced' }
+Write-Host "OK: $exePath"
+
+# ---------------------------------------------------------------- 2. Hook DLLs
+Step "Preparing Zig $zigVersion (pinned, hash-verified)"
+$zigDir = Join-Path $toolsDir 'zig-x86_64-windows-0.17.1'
+$zigExe = Join-Path $zigDir 'zig.exe'
+if (-not (Test-Path $zigExe)) {
+    New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
+    $zipPath = Join-Path $toolsDir $zigZipName
+    if (-not (Test-Path $zipPath)) {
+        Write-Host "Downloading $zigUrl"
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri $zigUrl -OutFile $zipPath -UseBasicParsing
+    }
+    $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($hash -ne $zigSha256) { Fail "Zig zip SHA256 mismatch (got $hash)" }
+    Write-Host 'Zig zip SHA256 verified.'
+    Expand-Archive -Path $zipPath -DestinationPath $toolsDir -Force
+}
+if (-not (Test-Path $zigExe)) { Fail 'zig.exe not found after extraction' }
+
+Step 'Compiling JusurHook64.dll + JusurHook32.dll'
+$hookSrc = Join-Path $srcDir 'native\hook\JusurHook.c'
+$dll64 = Join-Path $hookOutDir 'JusurHook64.dll'
+$dll32 = Join-Path $hookOutDir 'JusurHook32.dll'
+& $zigExe cc -target x86_64-windows-gnu -O2 -shared -o $dll64 $hookSrc -lws2_32 -lcrypt32
+Assert-NativeOk 'zig cc (64-bit hook)'
+& $zigExe cc -target x86-windows-gnu -O2 -shared -o $dll32 $hookSrc -lws2_32 -lcrypt32
+Assert-NativeOk 'zig cc (32-bit hook)'
+
+Step 'Smoke-checking the hook DLLs'
+foreach ($dll in @($dll64, $dll32)) {
+    if (-not (Test-Path $dll)) { Fail "missing $dll" }
+    $bytes = [IO.File]::ReadAllBytes($dll)
+    if ($bytes.Length -lt 2 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { Fail "$dll is not a PE file" }
+    $text = [Text.Encoding]::ASCII.GetString($bytes)
+    if (-not $text.Contains('JusurHookVersion')) { Fail "$dll does not export JusurHookVersion" }
+    if (-not $text.Contains('JusurHook 1.0.0')) { Fail "$dll version string missing" }
+    Write-Host "OK: $dll"
+}
+
+# ---------------------------------------------------------------- 3. Selftest
+Step 'Running Jusur.exe --selftest'
+$proc = Start-Process -FilePath $exePath -ArgumentList '--selftest' -Wait -PassThru -NoNewWindow
+if ($proc.ExitCode -ne 0) { Fail "selftest failed with exit code $($proc.ExitCode)" }
+Write-Host 'Selftest passed.'
+
+# ---------------------------------------------------------------- 4. Installer
+Step 'Packaging the installer'
+$iscc = $null
+$searched = @()
+$searched += 'PATH (Get-Command ISCC.exe)'
+$cmd = Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue
+if ($cmd) { $iscc = $cmd.Source }
+if (-not $iscc) {
+    $candidates = @()
+    if (${env:ProgramFiles(x86)}) { $candidates += (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe') }
+    if ($env:ProgramFiles)        { $candidates += (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe') }
+    if ($env:LOCALAPPDATA)        { $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe') }
+    foreach ($c in $candidates) {
+        $searched += $c
+        if (Test-Path -LiteralPath $c) { $iscc = $c; break }
+    }
+}
+if (-not $iscc) {
+    $appPathKeys = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\ISCC.exe',
+        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\ISCC.exe'
+    )
+    foreach ($k in $appPathKeys) {
+        $searched += $k
+        $item = Get-Item -Path $k -ErrorAction SilentlyContinue
+        if ($item) {
+            $p = [string]$item.GetValue('')
+            if ($p -and (Test-Path -LiteralPath $p)) { $iscc = $p; break }
+        }
+    }
+}
+if (-not $iscc) {
+    $uninstallKeys = @(
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1',
+        'HKCU:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1'
+    )
+    foreach ($k in $uninstallKeys) {
+        $searched += "$k (InstallLocation)"
+        $loc = (Get-ItemProperty -Path $k -Name 'InstallLocation' -ErrorAction SilentlyContinue).InstallLocation
+        if ($loc) {
+            $p = Join-Path ([string]$loc) 'ISCC.exe'
+            if (Test-Path -LiteralPath $p) { $iscc = $p; break }
+        }
+    }
+}
+if (-not $iscc) {
+    Fail ("ISCC.exe not found (Inno Setup 6 is required). Searched:`n  - " + ($searched -join "`n  - "))
+}
+Write-Host "Inno Setup compiler: $iscc"
+
+New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+& $iscc (Join-Path $installerDir 'Jusur.iss')
+Assert-NativeOk 'ISCC'
+
+$setupPath = Join-Path $distDir 'Jusur-Setup-1.0.2.exe'
+if (-not (Test-Path $setupPath)) { Fail 'Jusur-Setup-1.0.2.exe was not produced' }
+$setupHash = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash
+$hashFile = $setupPath + '.sha256.txt'
+Set-Content -Path $hashFile -Value "$setupHash  Jusur-Setup-1.0.2.exe" -Encoding ASCII
+
+Write-Host ''
+Write-Host 'BUILD SUCCEEDED'
+Write-Host "  App:   $exePath"
+Write-Host "  Setup: $setupPath"
+Write-Host "  SHA256: $setupHash"
+exit 0

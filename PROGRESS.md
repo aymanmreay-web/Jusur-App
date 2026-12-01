@@ -1,0 +1,293 @@
+# Jusur Clean v2 — Build Progress
+
+## 1.0.2 2026-12-02 — defects C + D fixed; ONE new home: Jusur-App
+Owner order: «ارفعه على مستودع جديد كامل وانس المستودعات القديمة —
+ارفع فقط تطبيقنا الجديد الاحترافي». The old repos are frozen from
+now on (no more pushes; nothing deleted there). The single canonical
+home is the new PUBLIC repo `aymanmreay-web/Jusur-App` (branch
+`main`): source + update channel together.
+- ⚠ BLOCKED ON ONE OWNER CLICK: the GitHub connector CANNOT create
+  the repo — `create_repository` answered 403 "Resource not
+  accessible by integration" (the Muse GitHub App has no
+  repo-creation grant), and the repo does not exist yet (404). The
+  owner creates it once: name exactly `Jusur-App`, visibility
+  PUBLIC, empty — and grants the Muse GitHub App access to it in
+  the installation's repository selection. Everything below is done
+  and staged; the snapshot push of this tree + the live-fetch
+  verification are the only steps left, and both run the moment the
+  repo exists.
+- Defect C (wizard firewall step, "no executables found under the
+  package folder", FirewallLock.cs): hypothesis CONFIRMED in code —
+  Packages trusted the first store answer, which can be a
+  neutral/resource split package or a stale entry. Packages.cs now
+  collects candidates from all three sources, ranks them
+  (CandidateTier: main x64 = 0, other arch = 1, neutral/split = 2;
+  newest version inside a tier) and returns only VERIFIED roots
+  (folder exists AND carries AppxManifest.xml) via
+  FindAllVerified/SelectVerified. FirewallLock.ApplyPackageLock
+  walks the verified candidates until one yields executables,
+  adopts the working folder into the package object (so verify +
+  guard agree), and its error names every folder tried.
+- Defect D (tunnel check, "A call to SSPI failed, see inner
+  exception"): TunnelChecker.FetchViaProxy now authenticates with
+  the explicit overload (Tls12 | Tls13); a handshake failure is
+  marked (TlsHandshakeFailure) and the whole fetch retries on a
+  fresh connection with Tls12 alone (Schannel on Windows 10 has no
+  TLS 1.3). Program.Main sets the process-wide floor
+  ServicePointManager.SecurityProtocol |= Tls12 | Tls13 for the
+  HttpWebRequest paths. TunnelChecker.DescribeError flattens the
+  FULL exception chain into TunnelResult.Error, which is what the
+  wizard shows and AppManager logs (tunnel_check_failed /
+  tunnel_rate_limited) — no more bare outer messages. The ae08d0f8
+  429 classification is untouched and keeps working on top of a
+  successful handshake.
+- Version 1.0.2 everywhere it must agree: JusurVersion.Current,
+  Jusur.iss (MyAppVersion + OutputBaseFilename), app.manifest
+  (1.0.2.0), build-setup.ps1 (setup filename), update/manifest.json.
+  Updater.ManifestUrl + all manifest payload URLs now point at
+  https://raw.githubusercontent.com/aymanmreay-web/Jusur-App/main/update/...
+- Binaries rebuilt in the sandbox: Jusur.exe via mcs (langversion 5,
+  build-setup's flags) — mcs silently drops -win32manifest, so the
+  manifest (requireAdministrator / dpiAware / 1.0.2.0) was embedded
+  afterwards by a small PE resource rebuild; verified: manifest
+  leaf present, all 9 pre-existing resource leaves byte-identical,
+  selftest still green. Hook DLLs via the local Zig 0.17.1
+  (PE/export verified; hashes identical to 1.0.1 — source
+  unchanged). Exe SHA-256 4c8578fa…728a626 (see update/manifest.json).
+- Selftest: 75 passed, 0 failed under mono (both the langversion 5
+  shipping build and a langversion 7.2 build), +6 new cases:
+  packages.tier-x64-main, packages.tier-neutral-split,
+  packages.rank-order, packages.select-verified-x64-wins,
+  packages.select-stale-skipped (synthetic tree: x64 main + neutral
+  split + stale-missing), tunnel.error-flatten-includes-inner. All
+  previous tunnel.* classification cases stay green.
+- Binary brand assets travel as base64 companions (assets/**/*.b64,
+  11 files): the connector publishes UTF-8 text only, so the repo
+  carries icons/fonts/logos encoded — the same trick as the update
+  payloads. build-setup.ps1 gained step 0 "Materializing brand
+  assets": any missing binary is decoded from its companion before
+  compiling; a tree that already has the real files is untouched.
+- Publish set staged for the snapshot push (48 text files): the
+  whole tree minus build/, dist/, tools/ (per .gitignore), with
+  update/ at 1.0.2 and the assets' .b64 companions. Live
+  end-to-end fetch verification (manifest + one payload,
+  unauthenticated, decode + hash-compare) runs right after the
+  push lands — it cannot run before the repo exists.
+
+## Self-update 2026-12-02 — fixes arrive by themselves (version 1.0.1)
+Owner order: «يجب ان يقوم بذلك تلقائيا بشكل ذكي» — no more manual
+git pull + build + reinstall per fix. After this build is installed
+once by hand, every later fix flows through the app itself.
+- Version: JusurVersion.Current = "1.0.1" is the single source of
+  truth; Jusur.iss (MyAppVersion + OutputBaseFilename), app.manifest
+  (1.0.1.0), build-setup.ps1 and update/manifest.json all agree. The
+  dashboard footer shows the version.
+- Channel: update/ on this branch — manifest.json {version, notes,
+  files:[{name, sha256, url, encoding}]} + the release binaries as
+  base64 payloads (*.b64; the connector publishes text, so binaries
+  travel base64-encoded and the updater decodes + hash-verifies
+  them). URLs are the raw.githubusercontent.com URLs of this branch.
+  ⚠ OWNER DECISION NEEDED: this repo is PRIVATE, and
+  raw.githubusercontent.com answers 404 to unauthenticated requests —
+  so the app cannot fetch the channel until either the repo becomes
+  public or the update/ folder is mirrored to a small public repo
+  (and Updater.ManifestUrl + the manifest payload URLs repointed at
+  it — a five-minute change). The payloads themselves are verified
+  present on the branch (authenticated read-back: manifest 1.0.1,
+  hashes match the sandbox builds). Everything else in this entry —
+  updater, swap, supervision, rollback — is built, selftested and
+  rehearsed end-to-end locally; only the fetch needs that decision.
+- Updater (src/Updater.cs): quiet auto-check ~8 s after startup
+  (event line only when up-to-date or unreachable) + a «التحديثات»
+  header button for manual checks. A newer version shows ONE calm
+  dialog (version + notes + حدّث الآن/لاحقاً). Download goes to
+  %ProgramData%\Jusur\update\staging, every file SHA-256-verified
+  against the manifest (mismatch = abort + staging wiped). The swap
+  is done by Jusur.exe itself in --apply-update mode: it waits for
+  the app to exit, moves current binaries to *.bak (kept one
+  generation), copies the staged ones in, writes update/pending.json,
+  relaunches, and supervises — the new build confirms at startup
+  (update_applied event + confirmed.flag); a build that dies
+  unconfirmed is rolled back to the .bak files automatically.
+  Updates are refused while WhatsApp is launched/hooked through
+  Jusur (update_blocked_apps_running + a message to stop it first).
+- Binaries built in the sandbox: Jusur.exe via mono mcs with the
+  same flags build-setup.ps1 gives csc (winexe, x64, optimize,
+  langversion 5, icon, manifest); hook DLLs via Zig 0.17.1 (Linux
+  tarball, SHA-256 verified against ziglang.org's official index)
+  with the same zig cc commands as the build script. DLL smoke:
+  MZ + JusurHookVersion export + "JusurHook 1.0.0" all present.
+- Verification: compiles clean at langversion 7.2 and 5; selftest
+  69/69 under mono including hookdll.pe-and-export against the
+  sandbox-built DLLs and 19 new update.* checks (version compare,
+  manifest parse/roundtrip/rejection, hash accept/reject, base64
+  decode + tamper rejection). END-TO-END REHEARSAL of the swap in
+  the sandbox: a staged "1.0.2" applied by --apply-update to a fake
+  install dir — new exe hash in place, old exe preserved as .bak,
+  both DLLs swapped with .bak copies, new build relaunched,
+  confirmed.flag written, pending.json cleared, update_applied
+  event logged; the relaunched build's own auto-check also fired
+  and logged its (expected, pre-publish) silent failure at info.
+
+## Layout repair 2026-12-02 — no overlapping/truncated text at any DPI
+Owner screenshots (01:04) showed the header nav buttons painted over
+the brand, the instant-state rows stacked on top of each other, and
+pipeline text truncated: the forms mixed layout panels with absolute
+Location placements and fixed-height rows, so at 125–150% display
+scaling the scaled text outgrew its boxes.
+- MainForm/WizardForm/SafeExitForm/SettingsForm: AutoScaleMode =
+  AutoScaleMode.Dpi on every form; ALL absolute positioning removed
+  (zero `Location = new Point` left — statically audited). Header is a
+  3-column table (brand block / spacer / buttons) that cannot collide;
+  the root rows are AutoSize (only the events grid takes leftover
+  space); the instant-state and network panels are true grids — one
+  AutoSize row per fact, values wrap and the row grows; pipeline cells
+  are inner tables (dot+title row, wrapping state row); long
+  single-line values (app states, step texts) trim with AutoEllipsis
+  and every dynamic label also carries its full text in a tooltip.
+  Wizard rebuilt on a root table (steps list fills, password row and
+  buttons are AutoSize rows; ListView column widths are multiplied by
+  the live DPI factor because autoscaling does not scale them).
+  SafeExitForm sizes itself (GrowAndShrink) around a wrapping message.
+- Verification: compiles clean at langversion 7.2 and 5; selftest
+  49/49. Sandbox render proof (mono WinForms under Xvfb, real X
+  capture): full form at 96 DPI shows header/banner/pipeline/tiles/
+  footer clean; per-panel geometry probes with the owner's worst-case
+  strings give instant-state 16 labels / 0 overlaps / 0 short rows and
+  summary+network 18 / 0. Mono caveats (sandbox-only): its nested-TLP
+  preferred-height and its arrange of AutoSize+Dock=Fill labels
+  deviate from .NET Framework (a label measured 280px wide inside a
+  144px cell — impossible under .NET's cell-clamped arrange), and mono
+  reports 96 DPI regardless of the X display's DPI setting, so a true
+  scaled-DPI render could not be produced in the sandbox; the
+  by-construction layout is the guarantee and the owner's PC at
+  125–150% is the final proof.
+
+## Hardening 2026-12-02 — ipinfo rate limit (HTTP 429) is not a tunnel failure
+Owner evidence 01:20: opening https://ipinfo.io/json in a browser returns
+429 "Rate limit hit" — the free quota is exhausted on shared exit IPs, so
+the tunnel checker WILL meet 429s in the field. Previously a 429 body has
+no country/ip, so the check failed with the misleading wrong-exit error
+«الخروج من ؟ بدل SY» and every consumer punished it as a broken tunnel.
+- TunnelChecker: FetchViaProxy now surfaces the HTTP status line, and a
+  pure static Classify(httpStatus, body, expectedCountry) owns the verdict.
+  TunnelResult gains Reachable (any HTTP response arrived through the
+  proxy — the path carried traffic end-to-end) and RateLimited (HTTP 429
+  or a parsed body status of 429). 429 → Ok=false, Reachable=true,
+  RateLimited=true, Error = TunnelChecker.RateLimitError (calm Arabic:
+  service busy, tunnel works, exit re-verified later). Other 4xx/5xx →
+  Reachable=true, Ok=false, error names the HTTP status. 200 semantics
+  unchanged (expected country + ip = Ok; foreign = wrong-country error).
+- Consumers: a RateLimited result never fails a launch (the launch gate
+  stops retrying and proceeds, tunnel step amber), never raises a
+  failure/leak event (TunnelLoop logs tunnel_rate_limited at info on
+  state change), never paints a red banner (MainForm shows the amber
+  warn banner + tray Wait; the GuardTick pipeline step shows amber
+  Working with the reason; GetView's TunnelText reads «يعمل — التحقق من
+  الخروج مؤجّل…»). The wizard tunnel step uses a new amber SetStepWarn
+  («النفق يعمل — التحقق من الخروج مؤجّل لازدحام الخدمة») that does not
+  fail the wizard. The guard's unverified-cut grace never consumed
+  TunnelResult (it keys on observed app traffic, ConnSeen) and still
+  does not. Wrong-country keeps the exact previous failure semantics.
+- Backoff: StoreTunnelResult tracks consecutive rate limits; the
+  periodic checker's effective interval doubles per consecutive
+  RateLimited result (2×, then capped at 4× the configured interval)
+  and resets on any definitive result.
+- Selftest: 49 passed, 0 failed under mono (7 new checks: tunnel.* —
+  the exact owner 429 body → RateLimited+Reachable and NOT wrong-country;
+  body-status 429; 200 SY → Ok; 200 foreign → wrong-country; 500 →
+  Reachable, not Ok; no response → unreachable). Compiles clean at
+  langversion 7.2 and 5.
+
+## Fix round 2026-12-02 (owner's first live run, POCO hotspot)
+Three defects proven by live data, all fixed:
+- Network roles were conflated: the ICS hosted adapter (Local Area
+  Connection* 2, 192.168.137.1, wireless type, no gateway/DNS) was picked
+  as "the Wi-Fi", so the resolver had zero servers and every lookup died
+  in 1 ms (dns_error). NetworkInfo now builds adapter descriptors and a
+  pure Select() splits UPLINK (wireless + address + gateway; ICS excluded
+  by address/alias/description; user-named adapter wins if it qualifies)
+  from LISTEN (loopback + ICS address). Empty uplink DNS falls back to
+  the gateway. proxy.jsonl dns_error rows now carry the resolver error
+  string; a zero-server state raises a dns_no_servers event; engine start
+  and network changes log a network_selected one-liner (uplink/DNS/listen).
+- Package detection relied on the AppModel repository alone and reported
+  both WhatsApps "not installed". Find() now tries the AppX all-user
+  store registry, then a WindowsApps directory scan, then the repository;
+  cards show the installed version.
+- ApplyConfigChanges restarted the engine unconditionally (6 restarts in
+  90 s during the wizard). It now compares an effective-config signature
+  (ports, listen set, outgoing bind, auth — password as SHA-256 of the
+  plaintext) and restarts only on a real change, coalescing bursts
+  within 2 s into one deferred restart.
+- Selftest: 42 passed, 0 failed under mono (13 new checks: netselect ×6,
+  engine-sig ×4, packages ×2, dns.no-servers ×1). Compiles clean at
+  langversion 7.2 and 5. (hook-dll check skips in this sandbox — no DLLs
+  beside the test exe; the C source is untouched by this round.)
+
+Owner order 2026-12-01 23:28: full clean rewrite. One compiled C# Jusur.exe
+(.NET Framework 4.8, WinForms, csc) + JusurHook C DLL (zig cc). No PowerShell
+in the product, no external components of any kind.
+
+## Stages
+- [x] Tree skeleton + hook source copied (own new code) + brand assets copied
+- [x] Core utilities (JSON, config, DPAPI, atomic file, events)
+- [x] Proxy engine + DNS resolver
+- [x] Windows integration (packages, activation, process tree, injector, firewall)
+- [x] Guard + app manager + tunnel checker + monitor
+- [x] UI (dashboard, settings, wizard, tray) + reports
+- [x] Selftest mode
+- [x] Sandbox compile with mono mcs + fix loop
+- [x] Sandbox selftest run under mono
+- [x] Hook DLLs compiled with sandbox zig (x64+x86) + PE export verify
+- [x] build-setup.ps1 + installer/Jusur.iss
+- [x] README / docs/ARCHITECTURE.md / CHANGELOG.md
+- [x] Push to branch agent/jusur-clean-v2 + remote read-back + leftover list
+  (branch created from main ba0934f; clean tree committed as 4f2ffada;
+  read-back: all 32 pushed files present, README verified as the new one;
+  175 files inherited from main remain on the branch as leftovers —
+  the snapshot connector cannot delete; they are the old pre-rewrite
+  tree: assets/ 134, src/ 19, scripts/ 8, design/ 7, tests/ 3, docs/ 2,
+  config/ 1, Jusur.exe 1. Deleting them needs a git-capable route or
+  per-file delete_file calls — flagged in the delivery report.
+  The 11 brand-asset binaries (icons/fonts/logos) could not travel via
+  the text-only snapshot push, BUT the branch already carries copies
+  at the same paths from main, and every one was verified byte-identical
+  to this tree's copies by git blob SHA (icons x5, fonts x3, logos x2,
+  tile x1). A fresh clone of the branch is therefore fully buildable:
+  build-setup.ps1 finds assets/icons/jusur-app.ico, and the installer
+  ships the tray icons + fonts next to the exe as the app expects.)
+
+## Sandbox verification (2026-12-01, this tree)
+- C# compiled CLEAN with mono mcs 6.8.0.105 at langversion 7.2 AND at
+  langversion 5 (the .NET Framework csc dialect the build uses on the PC).
+- Jusur.exe --selftest under mono: 30 passed, 0 failed (only skip: DPAPI,
+  Windows-only by design; it runs on the PC during build-setup).
+- Real defects the sandbox caught and this tree fixes:
+  * ProxyEngine accept-thread race: _running was set AFTER the accept
+    threads started; a thread scheduled first exited forever and the
+    listener silently never accepted. Flag now set before listeners.
+  * All engine/checker receives moved to a Poll-based deadline helper
+    (ReceiveWait) so spurious WouldBlock can never kill a connection.
+  * Wrong selftest expectation in the firewall-complement test
+    (127.0.0.0 is the true predecessor of 127.0.0.1); code was right.
+- Hook DLLs built with hash-verified Zig 0.17.1 (linux tarball SHA256
+  3581863e...e9b17a from ziglang index.json; the Windows zip pinned in
+  build-setup.ps1 is b03f477a...59562e). PE-verified: 64 = machine
+  0x8664 PE32+, 32 = machine 0x14c PE32, both export JusurHookVersion
+  and carry the "JusurHook 1.0.0" string.
+- A live DNS resolution through the product's own DnsResolver was also
+  proven in-sandbox against a real resolver (example.com, rcode 0).
+
+## Runtime proof
+None yet, by design: first run happens on the owner's PC
+(fresh clone D:\JusurClean -> installer\build-setup.ps1 -> install ->
+wizard -> launch WhatsApp from Jusur). Nothing here claims otherwise.
+
+## Notes
+- Target C# 7.3 ceiling; sources verified C# 5-clean for the Framework
+  csc (no interpolation, no null-conditional, no nameof, no out-var).
+- hook.cfg contract (from JusurHook.c LoadConfig): lines key=value,
+  keys proxyHost / proxyPort / proxyUser / proxyPasswordProtected
+  (base64 DPAPI-LocalMachine blob), file sits next to the DLL.
+- DLL marker event: Local\JusurHook-<pid>; export: JusurHookVersion.

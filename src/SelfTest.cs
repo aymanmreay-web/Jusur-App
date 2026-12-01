@@ -1,0 +1,693 @@
+// Jusur — --selftest: console checks that need no Windows-only APIs.
+// Config round-trip, hook.cfg writer/parser agreement, firewall complement
+// math, DNS packet build/parse + a live loopback DNS exchange, the event
+// store, and a full SOCKS5 + HTTP CONNECT handshake against an in-process
+// engine instance talking to a loopback echo server. Exit 0 = all pass.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+
+namespace Jusur
+{
+    public static class SelfTest
+    {
+        private static int _pass;
+        private static int _fail;
+
+        private sealed class EchoControl { public volatile bool Run = true; }
+
+        private static void Check(string name, bool ok, string detail)
+        {
+            if (ok) { _pass++; Console.WriteLine("PASS " + name); }
+            else { _fail++; Console.WriteLine("FAIL " + name + (string.IsNullOrEmpty(detail) ? "" : " — " + detail)); }
+        }
+
+        private static void Check(string name, bool ok) { Check(name, ok, ""); }
+
+        public static int Run()
+        {
+            Console.WriteLine("== Jusur selftest ==");
+            string root = Path.Combine(Path.GetTempPath(), "jusur-selftest-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                TestJson();
+                TestConfig(root);
+                TestHookCfg();
+                TestComplement();
+                TestNetworkSelect();
+                TestEngineSignature();
+                TestPackagesParse();
+                TestPackagesRanking(root);
+                TestTunnelClassify();
+                TestDnsNoServers();
+                TestDnsCanned();
+                TestDnsLoopback();
+                TestEventStore(root);
+                TestDpapi();
+                TestEngine(root);
+                TestHookDllFiles();
+                TestUpdater(root);
+            }
+            catch (Exception ex)
+            {
+                _fail++;
+                Console.WriteLine("FAIL selftest crashed — " + ex);
+            }
+            try { Directory.Delete(root, true); } catch { }
+            Console.WriteLine("SELFTEST: " + _pass + " passed, " + _fail + " failed");
+            return _fail == 0 ? 0 : 1;
+        }
+
+        private static void TestJson()
+        {
+            Dictionary<string, object> d = Json.ParseObject("{\"a\":1,\"b\":\"x\\ny\",\"c\":[true,null],\"d\":{\"e\":2.5}}");
+            Check("json.int", Json.GetInt(d, "a", 0) == 1);
+            Check("json.string-escapes", Json.GetString(d, "b", "") == "x\ny");
+            List<object> arr = d["c"] as List<object>;
+            Check("json.array", arr != null && arr.Count == 2 && (bool)arr[0] && arr[1] == null);
+            Dictionary<string, object> inner = d["d"] as Dictionary<string, object>;
+            Check("json.nested", inner != null && Math.Abs((double)inner["e"] - 2.5) < 0.001);
+            Check("json.escape-roundtrip", Json.ParseObject("{\"s\":" + Json.Q("a\"b\\c\t") + "}").Count == 1);
+        }
+
+        private static void TestConfig(string root)
+        {
+            string dir = Path.Combine(root, "cfg");
+            JusurConfig c = JusurConfig.Load(dir);
+            c.SocksPort = 11080;
+            c.HttpPort = 11081;
+            c.ExpectedCountry = "sy";
+            c.TunnelCheckIntervalSec = 5;      // clamps to 30
+            c.Save();
+            JusurConfig back = JusurConfig.Load(dir);
+            Check("config.roundtrip", back.SocksPort == 11080 && back.HttpPort == 11081);
+            Check("config.country-normalized", back.ExpectedCountry == "SY");
+            Check("config.interval-clamped", back.TunnelCheckIntervalSec == 30);
+
+            string dir2 = Path.Combine(root, "cfg-legacy");
+            Directory.CreateDirectory(dir2);
+            File.WriteAllText(Path.Combine(dir2, "config.json"), "{\"schema\":1,\"socksPort\":9999}");
+            JusurConfig legacy = JusurConfig.Load(dir2);
+            Check("config.legacy-set-aside", legacy.LoadNote == "legacy-config-set-aside"
+                && legacy.SocksPort == 1080 && !File.Exists(Path.Combine(dir2, "config.json")));
+        }
+
+        private static void TestHookCfg()
+        {
+            JusurConfig c = new JusurConfig();
+            c.SocksPort = 1080;
+            c.ProxyUser = "jusur";
+            c.ProxyPasswordProtected = "QUJDREVGRw==";
+            string text = HookManager.BuildHookCfg(c);
+            Dictionary<string, string> parsed = HookManager.ParseHookCfg(text);
+            string v;
+            Check("hookcfg.host", parsed.TryGetValue("proxyHost", out v) && v == "127.0.0.1");
+            Check("hookcfg.port", parsed.TryGetValue("proxyPort", out v) && v == "1080");
+            Check("hookcfg.user", parsed.TryGetValue("proxyUser", out v) && v == "jusur");
+            Check("hookcfg.blob", parsed.TryGetValue("proxyPasswordProtected", out v) && v == "QUJDREVGRw==");
+            // The DLL parser is case-insensitive on keys and trims trailing
+            // whitespace; the mirror must agree.
+            Dictionary<string, string> messy = HookManager.ParseHookCfg("PROXYPORT=2099 \r\nProxyHost=127.0.0.1\r\n");
+            Check("hookcfg.dll-parser-mirror", messy.TryGetValue("proxyport", out v) && v == "2099");
+        }
+
+        private static void TestComplement()
+        {
+            string r1 = FirewallLock.BuildRemoteRanges(new List<IPAddress> { IPAddress.Loopback });
+            Check("fw.complement.loopback-only",
+                r1.Contains("0.0.0.0-127.0.0.0") && r1.Contains("127.0.0.2-255.255.255.255")
+                && r1.Contains("::-::") && r1.Contains("::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"), r1);
+            string r2 = FirewallLock.BuildRemoteRanges(new List<IPAddress> { IPAddress.Loopback, IPAddress.Parse("192.168.137.1") });
+            Check("fw.complement.with-hotspot",
+                r2.Contains("127.0.0.2-192.168.137.0") && r2.Contains("192.168.137.2-255.255.255.255"), r2);
+            string r3 = FirewallLock.BuildRemoteRanges(new List<IPAddress>());
+            Check("fw.complement.none-allowed", r3.Contains("0.0.0.0-255.255.255.255"), r3);
+        }
+
+        private static AdapterInfo MkAdapter(string name, string desc, NetworkInterfaceType type,
+            string[] addrs, string[] gateways, string[] dns)
+        {
+            AdapterInfo a = new AdapterInfo();
+            a.Name = name; a.Description = desc; a.Type = type;
+            foreach (string s in addrs) a.Addresses.Add(IPAddress.Parse(s));
+            foreach (string s in gateways) a.Gateways.Add(IPAddress.Parse(s));
+            foreach (string s in dns) a.DnsServers.Add(IPAddress.Parse(s));
+            return a;
+        }
+
+        private static void TestNetworkSelect()
+        {
+            // (a) The owner's live layout: the ICS hosted adapter (wireless
+            // type, 192.168.137.1, no gateway, no DNS) enumerated alongside
+            // the real Wi-Fi on a phone hotspot. The ICS adapter must be
+            // the listen extra, NEVER the uplink.
+            AdapterInfo ics = MkAdapter("Local Area Connection* 2",
+                "Microsoft Hosted Network Virtual Adapter", NetworkInterfaceType.Wireless80211,
+                new string[] { "192.168.137.1" }, new string[0], new string[0]);
+            AdapterInfo wifi = MkAdapter("Wi-Fi", "Intel(R) Wireless-AC 9560",
+                NetworkInterfaceType.Wireless80211,
+                new string[] { "10.101.90.226" }, new string[] { "10.101.90.43" }, new string[] { "10.101.90.43" });
+            NetworkState a = NetworkInfo.Select(new List<AdapterInfo> { ics, wifi }, "");
+            Check("netselect.ics-not-uplink", a.WifiIp == "10.101.90.226" && a.AdapterName == "Wi-Fi",
+                "uplink=" + a.AdapterName + " " + a.WifiIp);
+            Check("netselect.dns-from-wifi", a.DnsServers.Count == 1 && a.DnsServers[0].ToString() == "10.101.90.43"
+                && !a.DnsFromGateway, "dns=" + a.DnsServers.Count);
+            Check("netselect.hotspot-is-listen", a.HotspotIp == "192.168.137.1", "hotspot=" + a.HotspotIp);
+
+            // (b) Wi-Fi with a gateway but no DNS entries → the gateway
+            // itself becomes the DNS server (hotspots relay DNS there).
+            AdapterInfo wifiNoDns = MkAdapter("Wi-Fi", "Qualcomm Atheros", NetworkInterfaceType.Wireless80211,
+                new string[] { "192.168.1.50" }, new string[] { "192.168.1.1" }, new string[0]);
+            NetworkState b = NetworkInfo.Select(new List<AdapterInfo> { wifiNoDns }, "");
+            Check("netselect.dns-gateway-fallback", b.DnsServers.Count == 1
+                && b.DnsServers[0].ToString() == "192.168.1.1" && b.DnsFromGateway,
+                "dns=" + b.DnsServers.Count + " fb=" + b.DnsFromGateway);
+
+            // (c) Only the ICS adapter → honest no-uplink, no fake DNS.
+            NetworkState c = NetworkInfo.Select(new List<AdapterInfo> { ics }, "");
+            Check("netselect.no-uplink", c.WifiIp.Length == 0 && c.DnsServers.Count == 0
+                && c.HotspotIp == "192.168.137.1", "wifi=" + c.WifiIp);
+
+            // (d) The user's named adapter wins among wireless candidates.
+            AdapterInfo wifi2 = MkAdapter("Wi-Fi 2", "USB WiFi Adapter", NetworkInterfaceType.Wireless80211,
+                new string[] { "172.16.0.9" }, new string[] { "172.16.0.1" }, new string[] { "172.16.0.1" });
+            NetworkState d = NetworkInfo.Select(new List<AdapterInfo> { wifi, wifi2 }, "Wi-Fi 2");
+            Check("netselect.preferred-name", d.AdapterName == "Wi-Fi 2" && d.WifiIp == "172.16.0.9",
+                "uplink=" + d.AdapterName);
+        }
+
+        private static void TestEngineSignature()
+        {
+            string s1 = AppManager.BuildEngineSignature(1080, 808, "10.101.90.226", "", "jusur", "pw-one");
+            string s2 = AppManager.BuildEngineSignature(1080, 808, "10.101.90.226", "", "jusur", "pw-one");
+            Check("engine-sig.stable", s1 == s2);
+            Check("engine-sig.port-matters",
+                s1 != AppManager.BuildEngineSignature(1081, 808, "10.101.90.226", "", "jusur", "pw-one"));
+            Check("engine-sig.password-matters",
+                s1 != AppManager.BuildEngineSignature(1080, 808, "10.101.90.226", "", "jusur", "pw-two"));
+            Check("engine-sig.listen-matters",
+                s1 != AppManager.BuildEngineSignature(1080, 808, "10.101.90.226", "192.168.137.1", "jusur", "pw-one"));
+        }
+
+        private static void TestPackagesParse()
+        {
+            // The owner's real Beta package full name (proven installed).
+            const string full = "5319275A.51895FA4EA97F_2.2642.101.0_x64__cv1g1gvanyjgm";
+            Check("packages.family", Packages.FamilyNameOf(full) == "5319275A.51895FA4EA97F_cv1g1gvanyjgm",
+                Packages.FamilyNameOf(full));
+            Check("packages.version", Packages.VersionOf(full) == "2.2642.101.0", Packages.VersionOf(full));
+        }
+
+        private static void TestPackagesRanking(string root)
+        {
+            // Synthetic WindowsApps tree mirroring the owner's machine
+            // (the 2026-12-02 wizard failure): the Beta family owns a
+            // main x64 package, a neutral SPLIT (resource) package at
+            // the SAME version whose folder exists, and a STALE store
+            // entry for a newer version whose folder is gone. Ranking
+            // must put real packages ahead of the split; verification
+            // must skip the stale entry; the verified x64 main package
+            // must be the one selected.
+            string dir = Path.Combine(root, "windowsapps");
+            Directory.CreateDirectory(dir);
+            const string fam = "5319275A.51895FA4EA97F";
+            string mainName = fam + "_2.2642.101.0_x64__cv1g1gvanyjgm";
+            string splitName = fam + "_2.2642.101.0_neutral_split.scale-100_cv1g1gvanyjgm";
+            string staleName = fam + "_2.3000.1.0_x64__cv1g1gvanyjgm";
+            string mainRoot = Path.Combine(dir, mainName);
+            string splitRoot = Path.Combine(dir, splitName);
+            Directory.CreateDirectory(mainRoot);
+            Directory.CreateDirectory(splitRoot);
+            File.WriteAllText(Path.Combine(mainRoot, "AppxManifest.xml"), "<Package/>");
+            File.WriteAllText(Path.Combine(splitRoot, "AppxManifest.xml"), "<Package/>");
+            // staleName deliberately gets NO folder.
+
+            Check("packages.tier-x64-main", Packages.CandidateTier(mainName) == 0,
+                "tier=" + Packages.CandidateTier(mainName));
+            Check("packages.tier-neutral-split", Packages.CandidateTier(splitName) == 2,
+                "tier=" + Packages.CandidateTier(splitName));
+
+            List<PackageCandidate> cands = new List<PackageCandidate>();
+            PackageCandidate cSplit = new PackageCandidate(); cSplit.FullName = splitName; cSplit.Root = splitRoot;
+            PackageCandidate cStale = new PackageCandidate(); cStale.FullName = staleName; cStale.Root = Path.Combine(dir, staleName);
+            PackageCandidate cMain = new PackageCandidate(); cMain.FullName = mainName; cMain.Root = mainRoot;
+            cands.Add(cSplit); cands.Add(cStale); cands.Add(cMain); // deliberately worst-first
+
+            List<PackageCandidate> ranked = Packages.RankCandidates(cands);
+            Check("packages.rank-order", ranked.Count == 3
+                && ranked[0].FullName == staleName
+                && ranked[1].FullName == mainName
+                && ranked[2].FullName == splitName,
+                ranked.Count == 3 ? ranked[0].FullName + " | " + ranked[1].FullName + " | " + ranked[2].FullName : "count=" + ranked.Count);
+
+            List<WaPackage> verified = Packages.SelectVerified("beta", cands);
+            Check("packages.select-verified-x64-wins", verified.Count == 2
+                && verified[0].FullName == mainName
+                && verified[0].InstallLocation == mainRoot,
+                verified.Count > 0 ? verified[0].FullName + " @ " + verified[0].InstallLocation : "none verified");
+            Check("packages.select-stale-skipped", verified.Count == 2,
+                "count=" + verified.Count);
+        }
+
+        private static void TestTunnelClassify()
+        {
+            // The owner's live capture (2026-12-02 01:20): ipinfo's free
+            // quota exhausted on a shared exit IP. A 429 must classify as
+            // rate-limited + reachable — never as a wrong exit.
+            const string body429 = "{\"status\": 429, \"error\": {\"title\": \"Rate limit hit\", \"message\": \"Sign up at ipinfo.io\"}}";
+            TunnelResult rl = TunnelChecker.Classify(429, body429, "SY");
+            Check("tunnel.429-ratelimited", rl.RateLimited && rl.Reachable && !rl.Ok,
+                "rl=" + rl.RateLimited + " reach=" + rl.Reachable + " ok=" + rl.Ok);
+            Check("tunnel.429-not-wrong-country", rl.Error == TunnelChecker.RateLimitError, rl.Error);
+            // The body's own status field classifies the same way even if
+            // the status line were lost.
+            TunnelResult rlBody = TunnelChecker.Classify(200, body429, "SY");
+            Check("tunnel.body429-ratelimited", rlBody.RateLimited && rlBody.Reachable && !rlBody.Ok);
+            TunnelResult ok = TunnelChecker.Classify(200, "{\"ip\":\"1.2.3.4\",\"country\":\"SY\"}", "SY");
+            Check("tunnel.200-sy-ok", ok.Ok && ok.Reachable && !ok.RateLimited && ok.Ip == "1.2.3.4" && ok.Country == "SY");
+            TunnelResult bad = TunnelChecker.Classify(200, "{\"ip\":\"5.6.7.8\",\"country\":\"NL\"}", "SY");
+            Check("tunnel.200-foreign-wrong-country", !bad.Ok && bad.Reachable && !bad.RateLimited && bad.Country == "NL"
+                && bad.Error.IndexOf("NL") >= 0, bad.Error);
+            TunnelResult e500 = TunnelChecker.Classify(500, "{\"error\":\"boom\"}", "SY");
+            Check("tunnel.500-reachable-not-ok", !e500.Ok && e500.Reachable && !e500.RateLimited
+                && e500.Error.IndexOf("500") >= 0, e500.Error);
+            TunnelResult none = TunnelChecker.Classify(0, "", "SY");
+            Check("tunnel.no-response-unreachable", !none.Ok && !none.Reachable && !none.RateLimited);
+            // Error surfacing: the flattened text must carry the INNER
+            // messages — a bare "A call to SSPI failed, see inner
+            // exception" is exactly what hid the cause on 2026-12-02.
+            Exception chain = new Exception("outer wrap",
+                new IOException("middle wrap",
+                    new InvalidOperationException("inner-most cause")));
+            string flat = TunnelChecker.DescribeError(chain);
+            Check("tunnel.error-flatten-includes-inner",
+                flat.IndexOf("outer wrap") >= 0 && flat.IndexOf("middle wrap") >= 0
+                && flat.IndexOf("inner-most cause") >= 0, flat);
+        }
+
+        private static void TestDnsNoServers()
+        {
+            // Zero servers must fail loudly with the exact string that now
+            // lands in proxy.jsonl — never a silent 1 ms death.
+            DnsResolver r = new DnsResolver();
+            r.Servers = new List<IPAddress>();
+            DnsResult res = r.Resolve("ipinfo.io");
+            Check("dns.no-servers-error", !res.Ok && res.Error == "no DNS servers known",
+                "err=" + res.Error);
+        }
+
+        private static byte[] BuildCannedResponse(ushort id, byte flagsLo, string host, byte[] answerIp)
+        {
+            using (MemoryStream ms = new MemoryStream())
+            {
+                ms.WriteByte((byte)(id >> 8)); ms.WriteByte((byte)id);
+                ms.WriteByte(0x81); ms.WriteByte(flagsLo);
+                ms.WriteByte(0); ms.WriteByte(1);   // QD
+                ms.WriteByte(0); ms.WriteByte((byte)(answerIp != null ? 1 : 0));   // AN
+                ms.WriteByte(0); ms.WriteByte(0);
+                ms.WriteByte(0); ms.WriteByte(0);
+                foreach (string label in host.Split('.'))
+                {
+                    byte[] lb = Encoding.ASCII.GetBytes(label);
+                    ms.WriteByte((byte)lb.Length);
+                    ms.Write(lb, 0, lb.Length);
+                }
+                ms.WriteByte(0);
+                ms.WriteByte(0); ms.WriteByte(1);
+                ms.WriteByte(0); ms.WriteByte(1);
+                if (answerIp != null)
+                {
+                    ms.WriteByte(0xC0); ms.WriteByte(0x0C);         // name pointer
+                    ms.WriteByte(0); ms.WriteByte(1);               // A
+                    ms.WriteByte(0); ms.WriteByte(1);               // IN
+                    ms.WriteByte(0); ms.WriteByte(0); ms.WriteByte(0); ms.WriteByte(60); // TTL
+                    ms.WriteByte(0); ms.WriteByte(4);
+                    ms.Write(answerIp, 0, 4);
+                }
+                return ms.ToArray();
+            }
+        }
+
+        private static void TestDnsCanned()
+        {
+            DnsResult res = new DnsResult();
+            byte[] resp = BuildCannedResponse(0x1234, 0x80, "example.com", new byte[] { 1, 2, 3, 4 });
+            DnsResolver.ParseResponse(resp, 0x1234, res);
+            Check("dns.canned-a", res.Ok && res.Addresses.Count == 1 && res.Addresses[0].ToString() == "1.2.3.4",
+                "rcode=" + res.Rcode + " err=" + res.Error);
+            DnsResult nx = new DnsResult();
+            byte[] respNx = BuildCannedResponse(0x1234, 0x83, "nope.example", null);
+            DnsResolver.ParseResponse(respNx, 0x1234, nx);
+            Check("dns.canned-nxdomain", nx.Rcode == 3 && !nx.Ok);
+            DnsResult wrongId = new DnsResult();
+            DnsResolver.ParseResponse(resp, 0x9999, wrongId);
+            Check("dns.id-mismatch-rejected", wrongId.Addresses.Count == 0 && wrongId.Error.Length > 0);
+        }
+
+        private sealed class DnsServerState
+        {
+            public volatile bool GotQuery;
+            public volatile bool SentReply;
+            public string Error = "";
+        }
+
+        private static void TestDnsLoopback()
+        {
+            const int port = 15399;
+            DnsServerState state = new DnsServerState();
+            Socket server = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            server.Bind(new IPEndPoint(IPAddress.Loopback, port));
+            Thread t = new Thread(delegate ()
+            {
+                try
+                {
+                    byte[] buf = new byte[2048];
+                    EndPoint from = new IPEndPoint(IPAddress.Any, 0);
+                    int n = server.ReceiveFrom(buf, ref from);
+                    state.GotQuery = true;
+                    byte[] query = new byte[n];
+                    Buffer.BlockCopy(buf, 0, query, 0, n);
+                    byte[] resp;
+                    using (MemoryStream ms = new MemoryStream())
+                    {
+                        ms.WriteByte(query[0]); ms.WriteByte(query[1]);
+                        ms.WriteByte(0x81); ms.WriteByte(0x80);
+                        ms.WriteByte(0); ms.WriteByte(1);
+                        ms.WriteByte(0); ms.WriteByte(1);
+                        ms.WriteByte(0); ms.WriteByte(0);
+                        ms.WriteByte(0); ms.WriteByte(0);
+                        ms.Write(query, 12, query.Length - 12);
+                        ms.WriteByte(0xC0); ms.WriteByte(0x0C);
+                        ms.WriteByte(0); ms.WriteByte(1);
+                        ms.WriteByte(0); ms.WriteByte(1);
+                        ms.WriteByte(0); ms.WriteByte(0); ms.WriteByte(0); ms.WriteByte(60);
+                        ms.WriteByte(0); ms.WriteByte(4);
+                        ms.Write(new byte[] { 1, 2, 3, 4 }, 0, 4);
+                        resp = ms.ToArray();
+                    }
+                    // Reply from a socket bound to the same port and connected
+                    // to the asker (some sandboxes drop any other UDP shape).
+                    using (Socket reply = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+                    {
+                        reply.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                        reply.Bind(new IPEndPoint(IPAddress.Loopback, port));
+                        reply.Connect(from);
+                        reply.Send(resp);
+                    }
+                    state.SentReply = true;
+                }
+                catch (Exception ex) { state.Error = ex.Message; }
+            }) { IsBackground = true };
+            t.Start();
+            try
+            {
+                DnsResolver r = new DnsResolver();
+                r.BindAddress = IPAddress.Loopback;
+                r.Servers = new List<IPAddress> { IPAddress.Loopback };
+                r.ServerPort = port;
+                r.TimeoutMs = 3000;
+                DnsResult res = r.Resolve("jusur.test");
+                if (res.Ok && res.Addresses.Count == 1 && res.Addresses[0].ToString() == "1.2.3.4")
+                {
+                    Check("dns.loopback-live", true);
+                }
+                else if (!state.GotQuery || !state.SentReply)
+                {
+                    // The environment itself blocked the loopback UDP
+                    // exchange (seen in restricted sandboxes); the resolver
+                    // cannot be blamed. On an unrestricted host (the build
+                    // PC) this same check runs for real and must pass.
+                    Console.WriteLine("SKIP dns.loopback-live (environment blocked the exchange: "
+                        + (state.Error.Length > 0 ? state.Error : res.Error) + ")");
+                }
+                else
+                {
+                    Check("dns.loopback-live", false, "rcode=" + res.Rcode + " err=" + res.Error);
+                }
+            }
+            finally
+            {
+                try { server.Close(); } catch { }
+            }
+        }
+
+        private static void TestEventStore(string root)
+        {
+            string dir = Path.Combine(root, "events");
+            Directory.CreateDirectory(dir);
+            EventStore es = new EventStore(dir);
+            es.Add("leak_detected", "error", "beta", "157.240.210.60:443");
+            es.Add("wa_cut_leak", "error", "beta", "");
+            es.Add("wa_started", "ok", "beta", "root=1");
+            es.Add("wa_stopped", "info", "beta", "");
+            es.Add("network_changed", "info", "", "");
+            List<JusurEvent> today = es.AllToday();
+            TodaySummary s = es.GetTodaySummary();
+            Check("events.today-count", today.Count == 5, "count=" + today.Count);
+            Check("events.summary", s.Leaks == 1 && s.Cuts == 1 && s.Launches == 1 && s.NetworkChanges == 1,
+                "leaks=" + s.Leaks + " cuts=" + s.Cuts + " launches=" + s.Launches + " net=" + s.NetworkChanges);
+            Check("events.arabic-render", today.Count > 0 && es.Recent(1)[0].Message.Length > 0);
+        }
+
+        private static void TestDpapi()
+        {
+            if (!Dpapi.IsSupported)
+            {
+                Console.WriteLine("SKIP dpapi (non-Windows host)");
+                return;
+            }
+            string enc = Dpapi.ProtectBase64("s3cret-كلمة");
+            string dec = Dpapi.UnprotectBase64(enc);
+            Check("dpapi.roundtrip", dec == "s3cret-كلمة");
+        }
+
+        private static void TestEngine(string root)
+        {
+            // Echo server on loopback.
+            TcpListener echo = new TcpListener(IPAddress.Loopback, 0);
+            echo.Start();
+            int echoPort = ((IPEndPoint)echo.LocalEndpoint).Port;
+            EchoControl echoCtl = new EchoControl();
+            Thread echoThread = new Thread(delegate ()
+            {
+                while (echoCtl.Run)
+                {
+                    try
+                    {
+                        Socket c = echo.AcceptSocket();
+                        Thread h = new Thread(delegate ()
+                        {
+                            try
+                            {
+                                byte[] buf = new byte[4096];
+                                int n;
+                                while ((n = c.Receive(buf)) > 0) c.Send(buf, 0, n, SocketFlags.None);
+                            }
+                            catch { }
+                            try { c.Close(); } catch { }
+                        }) { IsBackground = true };
+                        h.Start();
+                    }
+                    catch { break; }
+                }
+            }) { IsBackground = true };
+            echoThread.Start();
+
+            string dir = Path.Combine(root, "engine");
+            Directory.CreateDirectory(dir);
+            try
+            {
+                JusurConfig cfg = new JusurConfig();
+                cfg.SocksPort = 18080;
+                cfg.HttpPort = 18081;
+                cfg.AllowPrivateTargets = true;
+                using (ProxyEngine engine = new ProxyEngine(cfg, dir))
+                {
+                    engine.OutgoingIp = IPAddress.Loopback;
+                    Check("engine.starts", engine.Start(), engine.LastError);
+                    Check("engine.socks-echo", SocksEcho(18080, echoPort, "jusur-socks"));
+                    Check("engine.http-echo", HttpEcho(18081, echoPort, "jusur-http"));
+                    engine.Stop();
+                }
+                JusurConfig cfg2 = new JusurConfig();
+                cfg2.SocksPort = 18082;
+                cfg2.HttpPort = 18083;
+                cfg2.AllowPrivateTargets = false;
+                using (ProxyEngine engine2 = new ProxyEngine(cfg2, dir))
+                {
+                    engine2.OutgoingIp = IPAddress.Loopback;
+                    Check("engine.blocked-starts", engine2.Start(), engine2.LastError);
+                    int code = SocksConnectCode(18082, echoPort);
+                    Check("engine.private-target-blocked", code == 2, "reply code=" + code);
+                    engine2.Stop();
+                }
+            }
+            finally
+            {
+                echoCtl.Run = false;
+                try { echo.Stop(); } catch { }
+            }
+        }
+
+        private static Socket ConnectLoopback(int port)
+        {
+            Socket s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            s.SendTimeout = 5000;
+            s.Connect(new IPEndPoint(IPAddress.Loopback, port));
+            return s;
+        }
+
+        private static byte[] ReadExact(Socket s, int count)
+        {
+            byte[] buf = new byte[count];
+            int off = 0;
+            while (off < count)
+            {
+                int n = ProxyEngine.ReceiveWait(s, buf, off, count - off, 5000);
+                if (n <= 0) return null;
+                off += n;
+            }
+            return buf;
+        }
+
+        private static bool SocksEcho(int proxyPort, int echoPort, string payload)
+        {
+            try
+            {
+                using (Socket s = ConnectLoopback(proxyPort))
+                {
+                    s.Send(new byte[] { 5, 1, 0 });
+                    byte[] g = ReadExact(s, 2);
+                    if (g == null || g[0] != 5 || g[1] != 0) return false;
+                    byte[] ip = IPAddress.Loopback.GetAddressBytes();
+                    byte[] req = new byte[] { 5, 1, 0, 1, ip[0], ip[1], ip[2], ip[3], (byte)(echoPort >> 8), (byte)echoPort };
+                    s.Send(req);
+                    byte[] head = ReadExact(s, 4);
+                    if (head == null || head[1] != 0) return false;
+                    ReadExact(s, 6);
+                    byte[] data = Encoding.UTF8.GetBytes(payload);
+                    s.Send(data);
+                    byte[] back = ReadExact(s, data.Length);
+                    return back != null && Encoding.UTF8.GetString(back) == payload;
+                }
+            }
+            catch { return false; }
+        }
+
+        private static int SocksConnectCode(int proxyPort, int echoPort)
+        {
+            try
+            {
+                using (Socket s = ConnectLoopback(proxyPort))
+                {
+                    s.Send(new byte[] { 5, 1, 0 });
+                    byte[] g = ReadExact(s, 2);
+                    if (g == null || g[1] != 0) return -1;
+                    byte[] ip = IPAddress.Loopback.GetAddressBytes();
+                    byte[] req = new byte[] { 5, 1, 0, 1, ip[0], ip[1], ip[2], ip[3], (byte)(echoPort >> 8), (byte)echoPort };
+                    s.Send(req);
+                    byte[] head = ReadExact(s, 4);
+                    return head == null ? -1 : head[1];
+                }
+            }
+            catch { return -1; }
+        }
+
+        private static bool HttpEcho(int proxyPort, int echoPort, string payload)
+        {
+            try
+            {
+                using (Socket s = ConnectLoopback(proxyPort))
+                {
+                    string req = "CONNECT 127.0.0.1:" + echoPort + " HTTP/1.1\r\nHost: 127.0.0.1:" + echoPort + "\r\n\r\n";
+                    s.Send(Encoding.ASCII.GetBytes(req));
+                    StringBuilder sb = new StringBuilder();
+                    byte[] buf = new byte[1024];
+                    while (sb.ToString().IndexOf("\r\n\r\n") < 0)
+                    {
+                        int n = ProxyEngine.ReceiveWait(s, buf, 0, buf.Length, 5000);
+                        if (n <= 0) return false;
+                        sb.Append(Encoding.ASCII.GetString(buf, 0, n));
+                    }
+                    if (sb.ToString().IndexOf("200") < 0) return false;
+                    byte[] data = Encoding.UTF8.GetBytes(payload);
+                    s.Send(data);
+                    byte[] back = ReadExact(s, data.Length);
+                    return back != null && Encoding.UTF8.GetString(back) == payload;
+                }
+            }
+            catch { return false; }
+        }
+
+        private static void TestUpdater(string root)
+        {
+            // Version compare: newer / equal / older, segment counts,
+            // and garbage tolerance.
+            Check("update.ver-newer", Updater.IsNewer("1.0.2", "1.0.1"));
+            Check("update.ver-equal", !Updater.IsNewer("1.0.1", "1.0.1"));
+            Check("update.ver-older", !Updater.IsNewer("1.0.0", "1.0.1"));
+            Check("update.ver-segments", Updater.IsNewer("1.1", "1.0.9") && Updater.IsNewer("2.0", "1.9.9"));
+            Check("update.ver-garbage", Updater.CompareVersions("x", "") == 0 && Updater.IsNewer("1.0.1", ""));
+
+            // Manifest parse: a well-formed manifest, and rejection of
+            // broken/incomplete ones.
+            string good = "{\"version\":\"1.0.2\",\"notes\":\"n\","
+                + "\"files\":[{\"name\":\"Jusur.exe\",\"sha256\":\"AB12\",\"url\":\"https://x/y.b64\",\"encoding\":\"base64\"},"
+                + "{\"name\":\"hook/JusurHook64.dll\",\"sha256\":\"CD34\",\"url\":\"https://x/z.b64\",\"encoding\":\"base64\"}]}";
+            UpdateManifest m = Updater.ParseManifest(good);
+            Check("update.manifest-parse", m != null && m.Version == "1.0.2" && m.Files.Count == 2
+                && m.Files[1].Name == "hook/JusurHook64.dll" && m.Files[0].Encoding == "base64");
+            Check("update.manifest-bad-json", Updater.ParseManifest("{not json") == null);
+            Check("update.manifest-no-files", Updater.ParseManifest("{\"version\":\"1.0.2\",\"files\":[]}") == null);
+            Check("update.manifest-no-version", Updater.ParseManifest("{\"files\":[{\"name\":\"a\",\"sha256\":\"b\",\"url\":\"c\"}]}") == null);
+            UpdateManifest rt = Updater.ParseManifest(Updater.ManifestToJson(m));
+            Check("update.manifest-roundtrip", rt != null && rt.Version == m.Version && rt.Files.Count == 2
+                && rt.Files[0].Sha256 == "AB12");
+
+            // Hash verify on real temp files: accept the right hash,
+            // reject a wrong one and a missing file.
+            string dir = Path.Combine(root, "upd");
+            Directory.CreateDirectory(dir);
+            string f = Path.Combine(dir, "bin.dat");
+            byte[] data = new byte[] { 0, 1, 2, 250, 251, 65, 66, 67 };
+            File.WriteAllBytes(f, data);
+            string hash = Updater.Sha256Hex(data);
+            Check("update.hash-file-matches", Updater.Sha256File(f) == hash);
+            Check("update.hash-accept", Updater.VerifyFile(f, hash));
+            Check("update.hash-accept-case", Updater.VerifyFile(f, hash.ToUpperInvariant()));
+            Check("update.hash-reject", !Updater.VerifyFile(f, Updater.Sha256Hex(new byte[] { 9 })));
+            Check("update.hash-missing", !Updater.VerifyFile(Path.Combine(dir, "nope.dat"), hash));
+
+            // Payload decode: base64 round-trip verifies; a tampered
+            // payload and a wrong expected hash are rejected.
+            string b64 = Convert.ToBase64String(data);
+            byte[] payload = System.Text.Encoding.ASCII.GetBytes(b64);
+            byte[] decoded = Updater.DecodePayload(payload, "base64", hash);
+            Check("update.decode-base64", decoded != null && decoded.Length == data.Length && decoded[3] == 250);
+            Check("update.decode-raw", Updater.DecodePayload(data, "", hash) != null);
+            Check("update.decode-tampered", Updater.DecodePayload(
+                System.Text.Encoding.ASCII.GetBytes(Convert.ToBase64String(new byte[] { 1, 2, 3 })), "base64", hash) == null);
+            Check("update.decode-wrong-hash", Updater.DecodePayload(payload, "base64",
+                Updater.Sha256Hex(new byte[] { 7 })) == null);
+        }
+
+        private static void TestHookDllFiles()
+        {
+            string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "hook");
+            string dll64 = Path.Combine(dir, "JusurHook64.dll");
+            if (!File.Exists(dll64))
+            {
+                Console.WriteLine("SKIP hook-dll (not built next to the exe)");
+                return;
+            }
+            string err;
+            Check("hookdll.pe-and-export", HookManager.VerifyDll(dll64, out err), err);
+        }
+    }
+}

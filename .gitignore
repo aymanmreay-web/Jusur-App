@@ -1,0 +1,6 @@
+# Build outputs and downloaded toolchains are never committed.
+build/
+dist/
+tools/
+*.user
+*.suo
