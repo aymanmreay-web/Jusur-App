@@ -202,5 +202,105 @@ namespace Jusur
 
         [DllImport("kernel32.dll")]
         public static extern IntPtr LocalFree(IntPtr hMem);
+
+        // ---- Token privileges (SeDebugPrivilege, 1.0.9) ----
+        // Opening an AppContainer child process (WebView2 renderer /
+        // GPU / utility) with VM access is denied (win32 5) to a token
+        // that holds SeDebugPrivilege only latently: the privilege is
+        // assigned to administrators but DISABLED until it is enabled
+        // via AdjustTokenPrivileges. The hook round enables it once at
+        // startup so VirtualAllocEx / CreateRemoteThread into those
+        // children stop failing at the process door.
+        public const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
+        public const uint TOKEN_QUERY = 0x0008;
+        public const uint SE_PRIVILEGE_ENABLED = 0x00000002;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct LUID
+        {
+            public uint LowPart;
+            public int HighPart;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct TOKEN_PRIVILEGES
+        {
+            public uint PrivilegeCount;
+            public LUID Luid;
+            public uint Attributes;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr GetCurrentProcess();
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        public static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool LookupPrivilegeValue(string lpSystemName, string lpName, out LUID lpLuid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        public static extern bool AdjustTokenPrivileges(IntPtr tokenHandle, bool disableAllPrivileges,
+            ref TOKEN_PRIVILEGES newState, uint bufferLength, IntPtr previousState, IntPtr returnLength);
+    }
+
+    // Enables SeDebugPrivilege on the current (elevated) process token.
+    // Purely additive: on any failure the caller logs the outcome and
+    // startup continues — the guard stays fail-closed either way, this
+    // only widens what the injector is allowed to touch.
+    public static class DebugPrivilege
+    {
+        // Returns true when the privilege is enabled afterwards.
+        // detail always carries the outcome in words (+ win32 code on
+        // failure) for the event log / startup trace.
+        public static bool Enable(out string detail)
+        {
+            detail = "";
+            try
+            {
+                IntPtr token;
+                if (!NativeMethods.OpenProcessToken(NativeMethods.GetCurrentProcess(),
+                        NativeMethods.TOKEN_ADJUST_PRIVILEGES | NativeMethods.TOKEN_QUERY, out token))
+                {
+                    detail = "OpenProcessToken failed (win32 " + Marshal.GetLastWin32Error() + ")";
+                    return false;
+                }
+                try
+                {
+                    NativeMethods.LUID luid;
+                    if (!NativeMethods.LookupPrivilegeValue(null, "SeDebugPrivilege", out luid))
+                    {
+                        detail = "LookupPrivilegeValue failed (win32 " + Marshal.GetLastWin32Error() + ")";
+                        return false;
+                    }
+                    NativeMethods.TOKEN_PRIVILEGES tp;
+                    tp.PrivilegeCount = 1;
+                    tp.Luid = luid;
+                    tp.Attributes = NativeMethods.SE_PRIVILEGE_ENABLED;
+                    if (!NativeMethods.AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero))
+                    {
+                        detail = "AdjustTokenPrivileges failed (win32 " + Marshal.GetLastWin32Error() + ")";
+                        return false;
+                    }
+                    // AdjustTokenPrivileges returns TRUE even when the
+                    // privilege is not assigned to the token at all;
+                    // ERROR_NOT_ALL_ASSIGNED (1300) is the tell.
+                    int err = Marshal.GetLastWin32Error();
+                    if (err == 1300)
+                    {
+                        detail = "SeDebugPrivilege is not assigned to this token (win32 1300)";
+                        return false;
+                    }
+                    detail = "SeDebugPrivilege enabled";
+                    return true;
+                }
+                finally { NativeMethods.CloseHandle(token); }
+            }
+            catch (Exception ex)
+            {
+                detail = "exception: " + ex.Message;
+                return false;
+            }
+        }
     }
 }

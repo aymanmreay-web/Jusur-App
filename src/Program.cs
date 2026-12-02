@@ -302,6 +302,18 @@ namespace Jusur
                     events.Add("startup_took_over", "warn", "", _takeoverNote);
                 StartupLog.Line(dataDir, "main.events-ready", "");
 
+                // SeDebugPrivilege (1.0.9): administrators hold it
+                // latently; until it is ENABLED, OpenProcess with VM
+                // access into AppContainer children (WebView2) is
+                // denied with win32 5 and the injector dies at the
+                // alloc/thread stages (owner's live 1.0.7 report).
+                // Enable it once here — the outcome is an event, and
+                // a failure never blocks the start.
+                string dbgDetail;
+                bool dbgOk = DebugPrivilege.Enable(out dbgDetail);
+                StartupLog.Line(dataDir, "debug.privilege", dbgDetail);
+                events.Add("debug_privilege", dbgOk ? "ok" : "warn", "", dbgDetail);
+
                 string appDir = AppDomain.CurrentDomain.BaseDirectory;
 
                 // Defender self-exclusion (owner order «اجعله يستثني

@@ -997,6 +997,33 @@ namespace Jusur
             }
             string err;
             Check("hookdll.pe-and-export", HookManager.VerifyDll(dll64, out err), err);
+            CheckHookDllImports("hookdll", dll64);
+            string dll32 = Path.Combine(dir, "JusurHook32.dll");
+            if (File.Exists(dll32)) CheckHookDllImports("hookdll32", dll32);
+        }
+
+        // The 1.0.9 import diet, enforced: a hook DLL may import ONLY
+        // real system DLLs. Any api-ms-win-* entry is an API-set CRT
+        // forwarder — the dependency class the freestanding relink
+        // removed because a lowbox (AppContainer) loader can refuse a
+        // DLL that resolves through API sets it does not map (the
+        // LoadLibraryW-NULL failures in the owner's 1.0.7 report).
+        private static void CheckHookDllImports(string prefix, string path)
+        {
+            List<string> imports = HookManager.ImportedDllNames(path);
+            List<string> apiset = new List<string>();
+            List<string> foreign = new List<string>();
+            foreach (string raw in imports)
+            {
+                string n = raw.ToLowerInvariant();
+                if (n.StartsWith("api-ms-win-", StringComparison.Ordinal)) apiset.Add(raw);
+                else if (n != "kernel32.dll" && n != "ws2_32.dll" && n != "crypt32.dll" && n != "msvcrt.dll")
+                    foreign.Add(raw);
+            }
+            Check(prefix + ".imports-no-apiset", imports.Count > 0 && apiset.Count == 0,
+                apiset.Count > 0 ? string.Join(", ", apiset.ToArray()) : (imports.Count == 0 ? "no imports parsed" : ""));
+            Check(prefix + ".imports-system-only", imports.Count > 0 && foreign.Count == 0,
+                string.Join(", ", foreign.ToArray()));
         }
     }
 }

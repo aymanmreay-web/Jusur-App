@@ -1,5 +1,98 @@
 # Jusur Clean v2 — Build Progress
 
+## 1.0.9 2026-12-02 — MERGE: 1.0.8 diagnostics + the injection fix package, one build
+
+### What this is
+The owner chose "merge everything, one build": this release is built
+directly ON TOP of the diagnostic 1.0.8 below (commit 38041cf —
+leak/failure events carry image + parent + command line;
+ProcessTree.Describe; explicit AutoSize on the dashboard tables) and
+adds the fix package derived from the live 1.0.7 evidence. Nothing in
+the 1.0.8 section was rewritten; its diagnostics are the eyes this
+round's fixes are judged by. The WebView2 registry-key route was NOT
+touched (not owner-approved).
+
+### The fix package (each item ↔ the 1.0.7 evidence it answers)
+1. **SeDebugPrivilege enabled at startup** (Program.cs, on the
+   elevated path, right after the event store opens; new
+   `DebugPrivilege.Enable` + token interop in NativeMethods.cs).
+   Outcome lands as a `debug_privilege` event (ok/warn + detail) and
+   a startup.log line; failure never blocks the start. Answers the
+   `alloc: VirtualAllocEx failed (win32 5)` and `thread:
+   CreateRemoteThread failed (win32 5)` failures — administrators
+   hold SeDebugPrivilege latently, and until it is ENABLED,
+   OpenProcess with VM access into AppContainer children is denied
+   at the process door.
+2. **Hook DLL import diet** — JusurHook64/32.dll are now linked
+   FREESTANDING (`zig cc -nostdlib -rtlib=compiler-rt`, entry = the
+   DLL's own DllMain; mingw headers taken from the pinned zig tree,
+   `lib/libc/include/any-windows-any`; two tiny helpers — atoi,
+   wcslen — added to JusurHook.c under `#ifdef
+   JUSUR_HOOK_FREESTANDING`, since compiler-rt supplies
+   memcpy/memset/strlen/__chkstk_ms but not those two). Verified
+   with objdump, before → after:
+   - BEFORE (mingw CRT link): WS2_32, CRYPT32, KERNEL32 +
+     api-ms-win-crt-convert / -runtime / -string / -stdio / -heap
+     (5 API-set forwarders).
+   - AFTER (both DLLs): **WS2_32, CRYPT32, KERNEL32 — nothing
+     else.** Answers the `loadlibrary: LoadLibraryW returned NULL`
+   failures: a lowbox loader can refuse a DLL whose dependencies
+   resolve through API sets it does not map.
+   build-setup.ps1 gained the same recipe + a smoke check that
+   FAILS the build if `api-ms-win-crt` appears in a hook DLL, and
+   the selftest asserts the diet (below).
+3. **Path-chain ACLs** — `HookManager.ApplyHookAcls` now also
+   grants S-1-15-2-1 + S-1-15-2-2 ReadAndExecute on the PARENT
+   folder (%ProgramData%\Jusur itself), not only the hook folder
+   and its logs subfolder: a lowbox token walking
+   C:\ProgramData\Jusur\hook\JusurHook64.dll is access-checked on
+   every path component. A parent-grant failure is reported
+   through the existing `hook_acl_failed` warning but does not
+   fail deployment (Deploy keeps aclErr even on success now).
+4. **No silent pids** — (a) `HookManager.Sweep` records every
+   Inject() call in the new `Attempts` list; AppManager emits a
+   `wa_hook_attempt` event once per pid per session (with image +
+   Describe detail). (b) The leak path: a forest pid caught
+   talking directly with NO recorded attempt gets an immediate
+   attempt (`HookManager.InjectOne`) + attempt/outcome events
+   BEFORE the cut completes; the cut itself is unchanged
+   (fail-closed). (c) Guard cadence: 250 ms ticks for the first
+   30 s after an app launch (was a flat 2 s), then back to 2 s —
+   WebView2 children spawn and can connect inside the old gap.
+   Answers pid 7608, which leaked in the 1.0.7 report with no
+   attempt on record.
+5. **Tiles** — checked, NOT re-edited: the 1.0.8 base already
+   covers the summary tiles. The tile inner tables carry explicit
+   AutoSize=true + GrowAndShrink, both inner rows are
+   SizeType.AutoSize, the value label sits in an AutoSize row, and
+   no Percent ROW exists anywhere inside a tile (Percent remains
+   only on the outer grid's COLUMNS). Per the merge instruction,
+   no further tile edit was made; the owner's screenshot after
+   this build is still the verdict on the 1.0.8 layout fix.
+
+### Selftest additions
+`hookdll.imports-no-apiset` + `hookdll.imports-system-only` for
+BOTH DLLs, backed by a new pure parser `HookManager.ImportedDllNames`
+(PE import directory, byte-level). Negative-tested: swapping the
+old CRT-linked DLL in makes imports-no-apiset FAIL, naming all
+five forwarders.
+
+### Verification (sandbox)
+- mcs clean at langversion 5 AND 7.2; mcs -nostdlib against the
+  cached net48 reference assemblies clean at both.
+- Selftest: **132 passed, 0 failed** under mono in the shipped
+  layout (base 1.0.8 reported 126 in its own layout; +4 are the
+  import assertions, the rest is environment-dependent cases).
+  Re-run AFTER the manifest embed: still 132/0.
+- Jusur.exe: mcs langversion-5 build + win32icon; app.manifest
+  (1.0.9.0) embedded by the PE resource rebuild — verified: all 9
+  pre-existing resource leaves byte-identical, manifest leaf ==
+  src/app.manifest.
+- Channel (record copy; the owner's own build remains the real
+  delivery): Jusur.exe bd97d4af…c5635fb · JusurHook64.dll
+  35fc8c50…e10e2b499b · JusurHook32.dll da92aaf8…a427b.
+  Hash-verified unauthenticated after the push.
+
 ## 1.0.8 2026-12-02 — 1.0.7 did NOT fix the leak; forensics + layout (new session, read this first)
 
 ### Status (handoff)

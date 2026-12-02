@@ -35,6 +35,7 @@ namespace Jusur
         public int OutsideRootPid;
         public Dictionary<int, int> HookFailCounts = new Dictionary<int, int>();
         public HashSet<int> HookFailReported = new HashSet<int>();
+        public HashSet<int> HookAttempted = new HashSet<int>();   // pids with a recorded injection attempt (1.0.9)
     }
 
     public sealed class AppView
@@ -429,6 +430,7 @@ namespace Jusur
                 rt.HookedCount = 0;
                 rt.HookFailCounts.Clear();
                 rt.HookFailReported.Clear();
+                rt.HookAttempted.Clear();
                 rt.State = AppStateKind.RunningUnverified;
             }
             Events.Add("wa_started", "ok", which, "root=" + rootPid);
@@ -517,6 +519,7 @@ namespace Jusur
                 rt.HookedCount = 0;
                 rt.HookFailCounts.Clear();
                 rt.HookFailReported.Clear();
+                rt.HookAttempted.Clear();
                 rt.State = pkg != null ? AppStateKind.Stopped : AppStateKind.NotInstalled;
             }
             Events.Add("wa_stopped", "info", which, "بأمر المستخدم");
@@ -547,6 +550,7 @@ namespace Jusur
                 rt.HookedCount = 0;
                 rt.HookFailCounts.Clear();
                 rt.HookFailReported.Clear();
+                rt.HookAttempted.Clear();
                 rt.State = AppStateKind.Stopped;
             }
             Events.Add(eventType, "error", rt.Which, detail);
@@ -761,8 +765,23 @@ namespace Jusur
             {
                 try { GuardTick(); }
                 catch { }
-                Thread.Sleep(2000);
+                Thread.Sleep(FastSweepActive() ? 250 : 2000);
             }
+        }
+
+        // 1.0.9: for the first 30 s after an app launch the guard
+        // ticks at 250 ms instead of 2 s — WebView2 children spawn
+        // (and can connect) inside the old 2 s gap, which is how a
+        // process could leak before the sweep ever selected it.
+        private bool FastSweepActive()
+        {
+            lock (_lock)
+            {
+                DateTime now = DateTime.UtcNow;
+                if (_beta.LaunchedByJusur && (now - _beta.LaunchUtc).TotalSeconds < 30) return true;
+                if (_normal.LaunchedByJusur && (now - _normal.LaunchUtc).TotalSeconds < 30) return true;
+            }
+            return false;
         }
 
         private void GuardTick()
@@ -852,6 +871,7 @@ namespace Jusur
                         rt.HookedCount = 0;
                         rt.HookFailCounts.Clear();
                         rt.HookFailReported.Clear();
+                        rt.HookAttempted.Clear();
                         rt.State = AppStateKind.Stopped;
                     }
                     Events.Add("wa_stopped", "info", rt.Which, "خرج التطبيق من تلقائه");
@@ -878,6 +898,22 @@ namespace Jusur
                             {
                                 rt.HookFailReported.Remove(pid);
                                 Events.Add("wa_hook_injected", "ok", rt.Which, "pid " + pid);
+                            }
+                        }
+                        foreach (int pid in res.Attempts)
+                        {
+                            // 1.0.9: every candidate the sweep selects
+                            // gets an ATTEMPT event, once per pid per
+                            // session — a forest process must never
+                            // reach the leak detector with nothing on
+                            // record (pid 7608 did, in the 1.0.7 report).
+                            if (!rt.HookAttempted.Contains(pid))
+                            {
+                                rt.HookAttempted.Add(pid);
+                                string img;
+                                if (!imageOf.TryGetValue(pid, out img)) img = "?";
+                                Events.Add("wa_hook_attempt", "info", rt.Which, "pid " + pid + " (" + img + ") | "
+                                    + ProcessTree.Describe(pid, snap));
                             }
                         }
                         foreach (KeyValuePair<int, string> kv in res.Failures)
@@ -930,6 +966,34 @@ namespace Jusur
                 }
                 if (leak != null)
                 {
+                    // 1.0.9: a forest pid caught talking directly with
+                    // NO recorded injection attempt gets its attempt
+                    // right now, before the cut completes — the record
+                    // must show whether the hook was ever tried on the
+                    // exact process that leaked (pid 7608 in the 1.0.7
+                    // report had none). Fail-closed is unchanged: the
+                    // cut below happens either way.
+                    bool attempted;
+                    lock (_lock) { attempted = rt.HookAttempted.Contains(leak.Pid); }
+                    if (!attempted && Config.HookEnabled && Hooks.Deployed)
+                    {
+                        lock (_lock) { rt.HookAttempted.Add(leak.Pid); }
+                        Events.Add("wa_hook_attempt", "info", rt.Which, "pid " + leak.Pid + " (leak-triggered) | "
+                            + ProcessTree.Describe(leak.Pid, snap));
+                        string fail = Hooks.InjectOne(leak.Pid);
+                        if (fail.Length == 0)
+                        {
+                            Events.Add("wa_hook_injected", "ok", rt.Which, "pid " + leak.Pid + " (leak-triggered)");
+                        }
+                        else
+                        {
+                            lock (_lock) { rt.HookFailReported.Add(leak.Pid); }
+                            string fdetail = "pid " + leak.Pid + " — " + fail + " | " + ProcessTree.Describe(leak.Pid, snap);
+                            string ftail = Hooks.HookLogTail(leak.Pid);
+                            if (ftail.Length > 0) fdetail += " | hook log: " + ftail;
+                            Events.Add("wa_hook_failed", "warn", rt.Which, fdetail);
+                        }
+                    }
                     Events.Add("leak_detected", "error", rt.Which, leak.RemoteAddress + ":" + leak.RemotePort + " (pid " + leak.Pid + ") — "
                         + ProcessTree.Describe(leak.Pid, snap));
                     CutApp(rt, snap, "wa_cut_leak", leak.RemoteAddress + ":" + leak.RemotePort);

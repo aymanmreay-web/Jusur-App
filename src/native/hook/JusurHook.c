@@ -41,7 +41,7 @@
 #pragma comment(lib, "crypt32.lib")
 #endif
 
-#define HOOK_VERSION "JusurHook 1.0.8"
+#define HOOK_VERSION "JusurHook 1.0.9"
 
 __declspec(dllexport) const char* JusurHookVersion(void) { return HOOK_VERSION; }
 
@@ -1039,3 +1039,27 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     }
     return TRUE;
 }
+
+#ifdef JUSUR_HOOK_FREESTANDING
+/* Freestanding link (1.0.9): the DLL is built with zig cc -nostdlib so
+   its import table names ONLY real system DLLs (kernel32 / ws2_32 /
+   crypt32). The mingw CRT build pulled in five api-ms-win-crt-*
+   API-set forwarders, and an AppContainer (lowbox) loader can refuse
+   a DLL whose dependencies resolve through API sets it does not map
+   (owner's live 1.0.7 report: LoadLibraryW returned NULL inside every
+   WebView2 child while full-trust processes loaded the same DLL).
+   zig's compiler-rt supplies memcpy/memset/strlen/__chkstk_ms, but
+   not these two; the definitions below match CRT semantics for the
+   inputs this DLL sees (a decimal port string from hook.cfg and
+   NUL-terminated wide strings). Compiled ONLY in the freestanding
+   build (the -D flag), so a classic CRT build is unaffected. */
+int atoi(const char *s) {
+    int sign = 1, v = 0;
+    if (!s) return 0;
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r' || *s == '\v' || *s == '\f') s++;
+    if (*s == '-') { sign = -1; s++; } else if (*s == '+') s++;
+    while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; }
+    return sign * v;
+}
+size_t wcslen(const wchar_t *s) { size_t n = 0; if (s) while (s[n]) n++; return n; }
+#endif

@@ -17,6 +17,7 @@ namespace Jusur
     {
         public int HookedNow;                 // processes carrying the marker
         public List<int> NewlyHooked = new List<int>();
+        public List<int> Attempts = new List<int>();   // pids an Inject() call was made for (this sweep)
         public Dictionary<int, string> Failures = new Dictionary<int, string>();  // pid → detail (this sweep)
     }
 
@@ -108,6 +109,13 @@ namespace Jusur
         // modify on the logs subfolder so an AppContainer process can
         // create its per-process log there. The DLLs themselves stay
         // read-only for package processes — Modify is confined to logs.
+        // 1.0.9: the PARENT folder (%ProgramData%\Jusur itself) gets
+        // the same two-SID read+execute grant: a lowbox token walking
+        // the path C:\ProgramData\Jusur\hook\JusurHook64.dll must pass
+        // an access check on EVERY component, and the grants below
+        // cover only the last two. A parent-grant failure is reported
+        // through `error` but does not fail the call — the core grants
+        // are the load-bearing ones.
         public bool ApplyHookAcls(out string error)
         {
             error = "";
@@ -127,6 +135,20 @@ namespace Jusur
                     FileSystemRights.Modify, inherit, PropagationFlags.None, AccessControlType.Allow));
                 AddDirectoryRule(LogsDir, new FileSystemAccessRule(restrictedPackages,
                     FileSystemRights.Modify, inherit, PropagationFlags.None, AccessControlType.Allow));
+                string parentError = "";
+                try
+                {
+                    string parent = Path.GetDirectoryName(HookDir);
+                    if (!string.IsNullOrEmpty(parent))
+                    {
+                        AddDirectoryRule(parent, new FileSystemAccessRule(appPackages,
+                            FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+                        AddDirectoryRule(parent, new FileSystemAccessRule(restrictedPackages,
+                            FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+                    }
+                }
+                catch (Exception pex) { parentError = "parent-dir grant: " + pex.Message; }
+                error = parentError;
                 return true;
             }
             catch (Exception ex)
@@ -186,9 +208,13 @@ namespace Jusur
                 // The AppContainer grants must land BEFORE any target
                 // process is asked to load the DLL (see the SID note
                 // above). A failure is reported, not fatal: full-trust
-                // processes inject fine without them.
+                // processes inject fine without them. aclErr is kept
+                // even on success — since 1.0.9 it can carry the
+                // non-fatal parent-dir grant failure, which the caller
+                // surfaces as the same hook_acl_failed warning.
                 string aclErr;
-                LastAclError = ApplyHookAcls(out aclErr) ? "" : aclErr;
+                ApplyHookAcls(out aclErr);
+                LastAclError = aclErr;
                 string err;
                 if (!VerifyDll(DeployedDll64, out err)) { LastError = "JusurHook64.dll: " + err; Deployed = false; return false; }
                 if (!VerifyDll(DeployedDll32, out err)) { LastError = "JusurHook32.dll: " + err; Deployed = false; return false; }
@@ -262,6 +288,61 @@ namespace Jusur
             }
         }
 
+        // The DLL names in a PE file's import directory, in file
+        // order. Pure byte parsing (no loader involved) so the
+        // selftest can assert the hook DLLs' import diet on any host:
+        // since 1.0.9 they must name ONLY real system DLLs — an
+        // api-ms-win-* entry means the CRT crept back into the link
+        // and lowbox loaders may refuse the DLL again.
+        public static List<string> ImportedDllNames(string path)
+        {
+            List<string> names = new List<string>();
+            byte[] b = File.ReadAllBytes(path);
+            if (b.Length < 0x40 || b[0] != (byte)'M' || b[1] != (byte)'Z') return names;
+            int pe = (int)BitConverter.ToUInt32(b, 0x3C);
+            if (pe < 0 || pe + 24 > b.Length) return names;
+            if (b[pe] != (byte)'P' || b[pe + 1] != (byte)'E') return names;
+            int sections = BitConverter.ToUInt16(b, pe + 6);
+            int optSize = BitConverter.ToUInt16(b, pe + 20);
+            int opt = pe + 24;
+            if (opt + optSize > b.Length) return names;
+            ushort magic = BitConverter.ToUInt16(b, opt);
+            int dirBase = opt + (magic == 0x20B ? 112 : 96);
+            if (dirBase + 16 > b.Length) return names;
+            uint impRva = BitConverter.ToUInt32(b, dirBase + 8);
+            if (impRva == 0) return names;
+            int secBase = opt + optSize;
+            // RVA → file offset through the section table.
+            Func<uint, int> toOff = delegate (uint rva)
+            {
+                for (int i = 0; i < sections; i++)
+                {
+                    int s = secBase + i * 40;
+                    if (s + 40 > b.Length) break;
+                    uint va = BitConverter.ToUInt32(b, s + 12);
+                    uint vs = BitConverter.ToUInt32(b, s + 8);
+                    uint raw = BitConverter.ToUInt32(b, s + 20);
+                    if (rva >= va && rva < va + vs) return (int)(raw + (rva - va));
+                }
+                return -1;
+            };
+            int desc = toOff(impRva);
+            if (desc < 0) return names;
+            for (int i = 0; i < 256; i++)
+            {
+                int d = desc + i * 20;
+                if (d + 20 > b.Length) break;
+                uint nameRva = BitConverter.ToUInt32(b, d + 12);
+                if (nameRva == 0) break;
+                int no = toOff(nameRva);
+                if (no < 0 || no >= b.Length) continue;
+                int end = no;
+                while (end < b.Length && b[end] != 0) end++;
+                names.Add(Encoding.ASCII.GetString(b, no, end - no));
+            }
+            return names;
+        }
+
         // Inject every forest process whose hook presence is not yet
         // VERIFIED (marker visible or DLL found in its module list).
         // 64-bit targets get JusurHook64.dll. A 32-bit target cannot be
@@ -284,11 +365,29 @@ namespace Jusur
                     r.Failures[pid] = "bitness: 32-bit target (cannot inject from the 64-bit app)";
                     continue;
                 }
+                r.Attempts.Add(pid);
                 InjectResult res = Injector.Inject(pid, DeployedDll64);
                 if (res.Ok) { r.HookedNow++; r.NewlyHooked.Add(pid); }
                 else r.Failures[pid] = res.ToString();
             }
             return r;
+        }
+
+        // One immediate injection attempt for a single pid — the leak
+        // path uses it when a forest process is caught talking
+        // directly without any recorded sweep attempt (1.0.9: pid 7608
+        // leaked in the 1.0.7 report with no attempt on record).
+        // Returns "" on success, the failure detail otherwise.
+        public string InjectOne(int pid)
+        {
+            if (pid <= 0) return "invalid pid";
+            if (Injector.VerifiedHooked(pid)) return "";
+            bool known;
+            bool is64 = Injector.Is64BitTarget(pid, out known);
+            if (known && !is64)
+                return "bitness: 32-bit target (cannot inject from the 64-bit app)";
+            InjectResult res = Injector.Inject(pid, DeployedDll64);
+            return res.Ok ? "" : res.ToString();
         }
     }
 }

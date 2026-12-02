@@ -8,7 +8,7 @@
 #      JusurHook32.dll from the product's own C.
 #   3. Smoke-check both DLLs (PE header + JusurHookVersion export string).
 #   4. Run Jusur.exe --selftest; the build stops unless it fully passes.
-#   5. Package dist\Jusur-Setup-1.0.8.exe with Inno Setup and write its
+#   5. Package dist\Jusur-Setup-1.0.9.exe with Inno Setup and write its
 #      SHA256 next to it.
 #
 # Run from anywhere:  powershell -ExecutionPolicy Bypass -File installer\build-setup.ps1
@@ -283,9 +283,24 @@ Step 'Compiling JusurHook64.dll + JusurHook32.dll'
 $hookSrc = Join-Path $srcDir 'native\hook\JusurHook.c'
 $dll64 = Join-Path $hookOutDir 'JusurHook64.dll'
 $dll32 = Join-Path $hookOutDir 'JusurHook32.dll'
-& $zigExe cc -target x86_64-windows-gnu -O2 -shared -o $dll64 $hookSrc -lws2_32 -lcrypt32
+# 1.0.9 import diet: FREESTANDING link (-nostdlib; entry = the DLL's
+# own DllMain; zig compiler-rt supplies memcpy/memset/strlen/chkstk;
+# atoi/wcslen are tiny helpers inside JusurHook.c under
+# JUSUR_HOOK_FREESTANDING) so the DLLs import ONLY kernel32/ws2_32/
+# crypt32. The old mingw-CRT link pulled in five api-ms-win-crt-*
+# API-set forwarders, and a lowbox (AppContainer) loader can refuse
+# a DLL whose dependencies resolve through API sets it does not map
+# — the LoadLibraryW-NULL failure in every WebView2 child in the
+# owner's live 1.0.7 report. The mingw headers come from the pinned
+# zig tree itself (lib\libc\include\any-windows-any beside zig.exe).
+$zigRoot = Split-Path -Parent $zigExe
+$mingwInc = Join-Path $zigRoot 'lib\libc\include\any-windows-any'
+if (-not (Test-Path $mingwInc)) { Fail "mingw include dir not found: $mingwInc" }
+$hookCc = @('-O2', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-DJUSUR_HOOK_FREESTANDING',
+    ('-I' + $mingwInc), '-Wl,--entry,DllMain')
+& $zigExe cc -target x86_64-windows-gnu @hookCc -o $dll64 $hookSrc -lws2_32 -lcrypt32 -lkernel32
 Assert-NativeOk 'zig cc (64-bit hook)'
-& $zigExe cc -target x86-windows-gnu -O2 -shared -o $dll32 $hookSrc -lws2_32 -lcrypt32
+& $zigExe cc -target x86-windows-gnu @hookCc -o $dll32 $hookSrc -lws2_32 -lcrypt32 -lkernel32
 Assert-NativeOk 'zig cc (32-bit hook)'
 
 Step 'Smoke-checking the hook DLLs'
@@ -295,7 +310,8 @@ foreach ($dll in @($dll64, $dll32)) {
     if ($bytes.Length -lt 2 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { Fail "$dll is not a PE file" }
     $text = [Text.Encoding]::ASCII.GetString($bytes)
     if (-not $text.Contains('JusurHookVersion')) { Fail "$dll does not export JusurHookVersion" }
-    if (-not $text.Contains('JusurHook 1.0.8')) { Fail "$dll version string missing" }
+    if (-not $text.Contains('JusurHook 1.0.9')) { Fail "$dll version string missing" }
+    if ($text.Contains('api-ms-win-crt')) { Fail "$dll imports an api-ms-win-crt forwarder (1.0.9 import diet broken)" }
     Write-Host "OK: $dll"
 }
 
@@ -359,11 +375,11 @@ New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 & $iscc (Join-Path $installerDir 'Jusur.iss')
 Assert-NativeOk 'ISCC'
 
-$setupPath = Join-Path $distDir 'Jusur-Setup-1.0.8.exe'
-if (-not (Test-Path $setupPath)) { Fail 'Jusur-Setup-1.0.8.exe was not produced' }
+$setupPath = Join-Path $distDir 'Jusur-Setup-1.0.9.exe'
+if (-not (Test-Path $setupPath)) { Fail 'Jusur-Setup-1.0.9.exe was not produced' }
 $setupHash = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash
 $hashFile = $setupPath + '.sha256.txt'
-Set-Content -Path $hashFile -Value "$setupHash  Jusur-Setup-1.0.8.exe" -Encoding ASCII
+Set-Content -Path $hashFile -Value "$setupHash  Jusur-Setup-1.0.9.exe" -Encoding ASCII
 
 Write-Host ''
 Write-Host 'BUILD SUCCEEDED'
