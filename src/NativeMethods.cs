@@ -110,6 +110,17 @@ namespace Jusur
         [DllImport("user32.dll", SetLastError = true)]
         public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
 
+        // Responsiveness probe for the single-instance handoff: a
+        // WM_NULL that the target's UI thread must answer within the
+        // timeout. SMTO_ABORTIFHUNG makes a hung window fail fast
+        // instead of waiting out the full timeout.
+        public const uint SMTO_ABORTIFHUNG = 0x0002;
+        public const uint WM_NULL = 0x0000;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam,
+            uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
         // ---- Data directory ACL (icacls fallback lives in AclHelper) ----
         [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(

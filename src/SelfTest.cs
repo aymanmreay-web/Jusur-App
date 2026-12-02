@@ -39,6 +39,7 @@ namespace Jusur
                 TestJson();
                 TestConfig(root);
                 TestSettingsNumeric();
+                TestDefenderExclusion();
                 TestHookCfg();
                 TestComplement();
                 TestNetworkSelect();
@@ -120,6 +121,35 @@ namespace Jusur
             Check("settings.num-grace-min", IntField.Check("10", 10, 3600, out v) == null && v == 10);
             Check("settings.num-grace-max", IntField.Check("3600", 10, 3600, out v) == null && v == 3600);
             Check("settings.num-huge", IntField.Check("99999999999999999999", 1, 65535, out v) != null);
+        }
+
+        // Defender self-exclusion: the command construction is pure
+        // strings, so the quoting contract (both folders, single-quoted
+        // PowerShell literals, apostrophes doubled) is pinned here; the
+        // runner itself is Windows-only and exercised on the PC.
+        private static void TestDefenderExclusion()
+        {
+            string add = DefenderExclusion.BuildAddArguments(
+                new List<string> { "C:\\Program Files\\Jusur", "C:\\ProgramData\\Jusur" });
+            Check("defender.args-flags", add.StartsWith(
+                "-NoProfile -WindowStyle Hidden -NonInteractive -Command \"Add-MpPreference -ExclusionPath "), add);
+            Check("defender.args-both-paths",
+                add.Contains("'C:\\Program Files\\Jusur'") && add.Contains("'C:\\ProgramData\\Jusur'"), add);
+            Check("defender.args-quote-escape",
+                DefenderExclusion.PsQuote("C:\\O'Brien\\Jusur") == "'C:\\O''Brien\\Jusur'");
+            List<string> parsed = DefenderExclusion.ParseExcludedPaths(
+                "C:\\Program Files\\Jusur\r\n\r\nC:\\ProgramData\\Jusur\n");
+            Check("defender.parse-output", parsed.Count == 2
+                && parsed[0] == "C:\\Program Files\\Jusur" && parsed[1] == "C:\\ProgramData\\Jusur");
+            List<string> wanted = DefenderExclusion.Targets("C:\\Program Files\\Jusur\\", "C:\\ProgramData\\Jusur");
+            Check("defender.targets-normalized", wanted.Count == 2 && wanted[0] == "C:\\Program Files\\Jusur");
+            List<string> missing = DefenderExclusion.MissingPaths(wanted,
+                new List<string> { "c:\\program files\\jusur\\" });
+            Check("defender.missing-diff", missing.Count == 1 && missing[0] == "C:\\ProgramData\\Jusur");
+            Check("defender.missing-none", DefenderExclusion.MissingPaths(wanted,
+                new List<string> { "C:\\Program Files\\Jusur", "C:\\ProgramData\\Jusur" }).Count == 0);
+            Check("defender.query-args",
+                DefenderExclusion.BuildQueryArguments().Contains("(Get-MpPreference).ExclusionPath"));
         }
 
         private static void TestHookCfg()

@@ -1,10 +1,14 @@
 # Jusur Clean v2 — Build Progress
 
-## NEXT STAGE (registered 2026-12-02, NOT built) — 1.0.4 «متصفح كروم المحمي»
-Owner staging order (2026-12-02 03:15): «لازم مراحل العمل» — ship
-1.0.3 (interface) ALONE; this stage begins only after the owner
-verifies 1.0.3 on his machine and approves it. The spec is recorded
-here so nothing agreed is lost; none of it is built yet.
+## NEXT STAGE (registered 2026-12-02, NOT built) — 1.0.5 «متصفح كروم المحمي»
+Owner staging order (2026-12-02 03:15): «لازم مراحل العمل» — stages
+ship separately, each verified by him before the next begins.
+1.0.3 (interface) shipped alone; the 1.0.4 startup-survival round
+intervened because 1.0.3 would not start on his machine (see the
+1.0.4 entry below), so this Chrome stage was re-registered from
+1.0.4 to 1.0.5 and begins only after the owner verifies 1.0.4 on
+his machine and approves it. The spec is recorded here so nothing
+agreed is lost; none of it is built yet.
 - Feature: launch one of the user's EXISTING Chrome profiles
   through Jusur. «محمي من الـVPN» (owner-confirmed meaning): the
   browser exits DIRECTLY through Jusur (Syrian route), shielded
@@ -48,8 +52,72 @@ here so nothing agreed is lost; none of it is built yet.
   Profile 1 + Profile 4 → names/dirs; malformed JSON → empty, no
   throw), chosen-profile config roundtrip, launch-argument
   construction. Suite stays fully green; compile clean at
-  langversion 7.2 AND 5. Ship as 1.0.4 via the update channel
+  langversion 7.2 AND 5. Ship as 1.0.5 via the update channel
   with unauthenticated verification, as its own stage.
+
+## 1.0.4 2026-12-02 — startup survival: no more silent death after update
+Owner report on 1.0.3: UAC consent given, then NOTHING starts —
+and repeated Defender «security scan required» toasts. Audit of
+the startup path found four defects:
+- (A) Program.cs took the single-instance mutex with
+  `new Mutex(true, "Global\Jusur.App", out created)` and never
+  waited on it. When the update-relaunched 1.0.3 instance was
+  killed during Defender's first-scan, the mutex was left
+  ABANDONED; the owner's next launch threw
+  AbandonedMutexException before any window or log line existed —
+  death with zero trace.
+- (B) No crash handlers and no startup trace anywhere in the
+  product: any early exception was indistinguishable from "the
+  app did nothing".
+- (C) The handoff to a prior instance was blind: a windowless,
+  hung prior instance made every later launch a no-op.
+- (D) Updater.ApplyUpdate left an alive-but-unconfirmed child
+  running at its 45 s supervision deadline — manufacturing
+  exactly the hung prior instance of (C).
+Fixes (new src/StartupGuard.cs): StartupLog (a permanent startup
+trace in the data dir), CrashGuard (process-wide exception
+recording), PriorInstanceProbe (a live prior instance is probed;
+a windowless/hung one is dealt with instead of blindly handed
+to), and Program.EnsureSingleInstance now WaitOne's the mutex
+and takes over an abandoned one. ApplyUpdate kills an
+unconfirmed child AT the deadline and rolls back to the .bak
+generation. Main's startup body is wrapped so failures land in
+the trace.
+- Defender self-exclusion (owner order 2026-12-02 03:26:
+  «اجعله يستثني نفسه»): every update is a brand-new UNSIGNED
+  binary («Publisher: Unknown» is simply "no Authenticode
+  certificate" — the permanent cure is a paid code-signing cert,
+  a later owner decision), so Defender first-scans each one and
+  raises the toasts. At first start, on a background thread that
+  never blocks startup, the app reads the current exclusions via
+  the OS's own powershell.exe (Get-MpPreference) and adds ONLY
+  the missing paths (install dir + %ProgramData%\Jusur) via
+  Add-MpPreference; the outcome is logged as a
+  `defender_exclusion` event. (Runtime self-exclusion only — the
+  installer carries no Defender [Run] entry.)
+- Version 1.0.4 agrees everywhere it must: JusurVersion.Current,
+  app.manifest (1.0.4.0), Jusur.iss (MyAppVersion +
+  OutputBaseFilename), build-setup.ps1 setup name,
+  update/manifest.json.
+- Selftest: 99 passed, 0 failed (was 91): +8 defender.* cases
+  (add-args flags, both paths, quote escaping, parse of
+  Get-MpPreference output, target normalization, missing-diff,
+  missing-none, query-args). Compile clean at langversion 7.2
+  AND 5. Hook DLLs unchanged (SHA-256 identical to 1.0.3:
+  64 = e27850f7…, 32 = b04f0cb1…). Jusur.exe SHA-256 24fff622…
+  (update/manifest.json). The shipped exe is the langversion-5
+  build with src/app.manifest (1.0.4.0, requireAdministrator)
+  embedded by the PE resource rebuild — mcs drops -win32manifest;
+  all 9 pre-existing resource leaves verified byte-identical and
+  the suite re-run green (99/0) AFTER the embed.
+- Delivery note: the owner's installed 1.0.3 cannot start, so it
+  cannot self-update — 1.0.4 reaches him as a plain recovery
+  binary (dist-recovery/Jusur-1.0.4.exe, SHA-256 identical to the
+  channel payload) to copy over the installed Jusur.exe by hand.
+  From 1.0.4 onward the channel works normally again.
+- Honest limit: mono cannot prove the Windows behaviors (mutex
+  takeover, MpPreference cmdlets, Defender's reaction). The
+  owner's relaunch on his PC is the verdict.
 
 ## 1.0.3 2026-12-02 — dialog/interface repair, measured from the owner's screenshots
 The owner supplied ground-truth screenshots of 1.0.2 on his real

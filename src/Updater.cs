@@ -34,7 +34,7 @@ namespace Jusur
         // installer\Jusur.iss (MyAppVersion), src\app.manifest
         // (assemblyIdentity version) and update\manifest.json must all
         // carry this same value; bump all of them together.
-        public const string Current = "1.0.3";
+        public const string Current = "1.0.4";
     }
 
     public sealed class UpdateFileEntry
@@ -406,8 +406,17 @@ namespace Jusur
             }
 
             // 5 — supervise: confirmed flag, or the child dies
-            // unconfirmed, or 45 s pass with the child alive (it may be
-            // sitting in the wizard — the next start confirms instead).
+            // unconfirmed, or 45 s pass with the child alive. A child
+            // that is alive at the deadline is NOT automatically a
+            // success: confirmation is written in the first seconds of
+            // Main (long before any wizard can appear), so a child that
+            // is alive, unconfirmed AND windowless after 45 s is stuck
+            // before its first paint — the exact corpse that then holds
+            // the single-instance mutex and makes every later manual
+            // launch "do nothing" (owner report, 2026-12-02). Kill it
+            // and roll back. A child WITH a window is visibly up (a
+            // slow first start — Defender scanning the fresh binary —
+            // or the wizard): leave it; its next start confirms.
             DateTime deadline = DateTime.UtcNow.AddSeconds(45);
             while (DateTime.UtcNow < deadline)
             {
@@ -426,7 +435,23 @@ namespace Jusur
                 }
                 Thread.Sleep(500);
             }
-            return 0;
+            if (File.Exists(flag)) return 0;
+            bool childAlive;
+            try { childAlive = !child.HasExited; } catch { childAlive = false; }
+            if (!childAlive)
+            {
+                Rollback(installDir, m, events, "النسخة الجديدة توقفت قبل تأكيد بدئها");
+                return 1;
+            }
+            // One short extra grace for a window to appear, then judge.
+            Thread.Sleep(3000);
+            if (File.Exists(flag)) return 0;
+            bool hasWindow = false;
+            try { hasWindow = child.MainWindowHandle != IntPtr.Zero; } catch { }
+            if (hasWindow) return 0;
+            try { child.Kill(); } catch { }
+            Rollback(installDir, m, events, "النسخة الجديدة بقيت 45 ثانية بلا نافذة وبلا تأكيد بدء — أُغلقت ورُجع للسابقة");
+            return 1;
         }
 
         private static Process Relaunch(string installDir)

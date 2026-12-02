@@ -113,6 +113,8 @@ namespace Jusur
                 case "config_note": return "ملاحظة على ملف الإعدادات";
                 case "wizard_completed": return "اكتمل معالج الإعداد الأول";
                 case "acl_failed": return "تعذر ضبط صلاحيات مجلد البيانات";
+                case "startup_took_over": return "نسخة سابقة عالقة أُغلقت وبُدئ بجسور من جديد";
+                case "defender_exclusion": return "استثناء جسور في Windows Defender";
                 case "proxy_auth_failed": return "فشلت مصادقة بروكسي من عميل محلي";
                 default: return type;
             }

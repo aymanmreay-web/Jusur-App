@@ -118,6 +118,26 @@ namespace Jusur
             return set;
         }
 
+        // First top-level window owned by the pid, visible or not.
+        // Unlike HasRealWindow (a user-presence test), this serves the
+        // single-instance handoff: a healthy instance sitting in the
+        // tray has its dashboard hidden, yet its window handle exists
+        // and its UI thread still answers messages.
+        public static IntPtr FindAnyTopWindow(int pid)
+        {
+            IntPtr found = IntPtr.Zero;
+            NativeMethods.EnumWindows(delegate (IntPtr hWnd, IntPtr lParam)
+            {
+                uint wpid;
+                NativeMethods.GetWindowThreadProcessId(hWnd, out wpid);
+                if (wpid != (uint)pid) return true;
+                if (NativeMethods.GetWindow(hWnd, NativeMethods.GW_OWNER) != IntPtr.Zero) return true;
+                found = hWnd;
+                return false;
+            }, IntPtr.Zero);
+            return found;
+        }
+
         public static bool HasRealWindow(int pid)
         {
             bool found = false;

@@ -2,10 +2,12 @@
 // Administrator is mandatory (manifest requireAdministrator + a runtime
 // relaunch gate). Modes: (none) the app · --selftest · --remove-locks.
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Net;
 using System.Security.Principal;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -178,6 +180,15 @@ namespace Jusur
         [STAThread]
         private static int Main(string[] args)
         {
+            // The very first act of every start: a written trace and a
+            // crash net, installed before anything that can fail exists.
+            // (1.0.4 — the owner's silent-death report: UAC consent,
+            // then nothing, and no Jusur-side trace of why.)
+            string dataDir = JusurConfig.DefaultDataDir;
+            StartupLog.Line(dataDir, "main.enter", "Jusur " + JusurVersion.Current +
+                " args=" + string.Join(" ", args));
+            CrashGuard.InstallDomainHandler(dataDir);
+
             // TLS floor for every HttpWebRequest path in the process
             // (the direct-exit comparison, the updater): legacy .NET
             // Framework defaults negotiate too low for modern endpoints
@@ -265,38 +276,144 @@ namespace Jusur
                 return 0;
             }
 
-            bool created;
-            Mutex mutex = new Mutex(true, "Global\\Jusur.App", out created);
-            if (!created)
-            {
-                MessageBox.Show("جسور يعمل مسبقاً.", "جسور", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Mutex mutex;
+            if (!EnsureSingleInstance(dataDir, out mutex))
                 return 0;
-            }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            try { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException); } catch { }
+            CrashGuard.InstallThreadHandler(dataDir);
 
-            string dataDir = JusurConfig.DefaultDataDir;
-            string aclError;
-            bool aclOk = AclHelper.SetDataDirAcl(dataDir, out aclError);
-            JusurConfig cfg = JusurConfig.Load(dataDir);
-            EventStore events = new EventStore(dataDir);
-            // If the previous run was the first start after a self-update
-            // swap, confirm it now (the swap supervisor is watching for
-            // the confirmation flag; the event is the user's receipt).
-            Updater.ConfirmPendingUpdate(events, dataDir);
-            if (!aclOk) events.Add("acl_failed", "warn", "", aclError);
-            if (cfg.LoadNote.Length > 0) events.Add("config_note", "warn", "", cfg.LoadNote);
-            events.Add("app_started", "info", "", "");
+            try
+            {
+                string aclError;
+                bool aclOk = AclHelper.SetDataDirAcl(dataDir, out aclError);
+                JusurConfig cfg = JusurConfig.Load(dataDir);
+                EventStore events = new EventStore(dataDir);
+                // If the previous run was the first start after a self-update
+                // swap, confirm it now (the swap supervisor is watching for
+                // the confirmation flag; the event is the user's receipt).
+                Updater.ConfirmPendingUpdate(events, dataDir);
+                if (!aclOk) events.Add("acl_failed", "warn", "", aclError);
+                if (cfg.LoadNote.Length > 0) events.Add("config_note", "warn", "", cfg.LoadNote);
+                events.Add("app_started", "info", "", "");
+                if (_takeoverNote.Length > 0)
+                    events.Add("startup_took_over", "warn", "", _takeoverNote);
+                StartupLog.Line(dataDir, "main.events-ready", "");
 
-            string appDir = AppDomain.CurrentDomain.BaseDirectory;
-            AppManager manager = new AppManager(cfg, events, appDir);
-            manager.Start();
-            TrayContext ctx = new TrayContext(manager, cfg, events);
-            Application.Run(ctx);
-            manager.Dispose();
+                string appDir = AppDomain.CurrentDomain.BaseDirectory;
+
+                // Defender self-exclusion (owner order «اجعله يستثني
+                // نفسه»): on a side thread, so a slow system PowerShell
+                // can never delay the window; the outcome lands as an
+                // event and a startup.log line, and a failure changes
+                // nothing about the start.
+                EventStore eventsRef = events;
+                Thread dexThread = new Thread(delegate ()
+                {
+                    try
+                    {
+                        string detail;
+                        DefenderExclusion.Result r = DefenderExclusion.Ensure(appDir, dataDir, out detail);
+                        StartupLog.Line(dataDir, "defender.exclusion", r + " — " + detail);
+                        eventsRef.Add("defender_exclusion",
+                            r == DefenderExclusion.Result.Failed ? "warn" : (r == DefenderExclusion.Result.Added ? "ok" : "info"),
+                            "", detail);
+                    }
+                    catch { }
+                }) { IsBackground = true };
+                dexThread.Start();
+
+                AppManager manager = new AppManager(cfg, events, appDir);
+                manager.Start();
+                StartupLog.Line(dataDir, "main.manager-started", "");
+                TrayContext ctx = new TrayContext(manager, cfg, events);
+                StartupLog.Line(dataDir, "main.ui-up", "");
+                Application.Run(ctx);
+                manager.Dispose();
+            }
+            catch (Exception ex)
+            {
+                StartupLog.Crash(dataDir, "main-startup", ex);
+                CrashGuard.ShowCrashDialog();
+                return 1;
+            }
             GC.KeepAlive(mutex);
             return 0;
+        }
+
+        private static string _takeoverNote = "";
+
+        // Single-instance slot ("Global\Jusur.App"). Returns true when
+        // THIS process owns the slot and may start. Three ways in:
+        //  (a) the slot is free — the normal start;
+        //  (b) the previous owner died holding it: WaitOne then throws
+        //      AbandonedMutexException WHILE granting us ownership.
+        //      The 1.0.3 code created the mutex with initiallyOwned and
+        //      no guard at all, so that exception escaped Main and the
+        //      process died after UAC with no window and no trace;
+        //  (c) a sibling Jusur.exe holds it: if it answers through its
+        //      window it is genuinely running (a tray-hidden instance
+        //      counts — its hidden dashboard still pumps messages) and
+        //      we step aside with the classic notice; if it has no
+        //      responsive window it is a leftover corpse (an update
+        //      swap can leave one behind), so we say so in startup.log,
+        //      close it, and take the slot over.
+        private static bool EnsureSingleInstance(string dataDir, out Mutex mutex)
+        {
+            mutex = new Mutex(false, "Global\\Jusur.App");
+            bool owned;
+            try { owned = mutex.WaitOne(0, false); }
+            catch (AbandonedMutexException)
+            {
+                owned = true;
+                StartupLog.Line(dataDir, "mutex.abandoned",
+                    "المالك السابق انتهى دون تحرير قفل التشغيل — مُنحنا الملكية");
+            }
+            catch (Exception ex)
+            {
+                StartupLog.Crash(dataDir, "mutex-wait", ex);
+                owned = false;
+            }
+            if (owned) return true;
+
+            List<int> sibs = PriorInstanceProbe.FindSiblingPids(Application.ExecutablePath);
+            foreach (int pid in sibs)
+            {
+                if (PriorInstanceProbe.WaitResponsive(pid, 3000))
+                {
+                    StartupLog.Line(dataDir, "startup.prior-running", "pid " + pid + " يستجيب عبر نافذته");
+                    try { MessageBox.Show("جسور يعمل مسبقاً.", "جسور", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+                    catch { }
+                    return false;
+                }
+            }
+            if (sibs.Count > 0)
+            {
+                StringBuilder sb = new StringBuilder();
+                foreach (int pid in sibs) { if (sb.Length > 0) sb.Append(","); sb.Append(pid); }
+                StartupLog.Line(dataDir, "startup.prior-unresponsive",
+                    "pids " + sb + " — لا نافذة مستجيبة؛ تُغلق النسخ العالقة ويُستأنف التشغيل");
+                foreach (int pid in sibs) PriorInstanceProbe.Kill(pid);
+                try { owned = mutex.WaitOne(3000, false); }
+                catch (AbandonedMutexException) { owned = true; }
+                catch { owned = false; }
+                if (owned)
+                {
+                    _takeoverNote = "أُغلقت نسخة سابقة عالقة بلا نافذة (pids " + sb + ")";
+                    StartupLog.Line(dataDir, "startup.took-over", _takeoverNote);
+                    return true;
+                }
+            }
+            StartupLog.Line(dataDir, "startup.slot-held", "قفل التشغيل محتجز ولا نسخة مستجيبة معروفة");
+            try
+            {
+                MessageBox.Show("جسور يعمل مسبقاً (نسخة أخرى تحتفظ بقفل التشغيل).",
+                    "جسور", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch { }
+            return false;
         }
     }
 }
