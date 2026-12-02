@@ -293,7 +293,8 @@ namespace Jusur
                 _chromePopulating = false;
             }
             _chromeProfiles.Enabled = _chromeDirs.Count > 0;
-            _chromeState.Text = cv.StateText;
+            _chromeState.Text = cv.StateText
+                + "\nيخرج عبر جسور مباشرة — إن توقف المحرك يتعطل اتصاله ولا يتسرب عبر VPN";
             _tips.SetToolTip(_chromeState, cv.StateText);
             _btnChromeLaunch.Enabled = cv.CanLaunch && !_chromeBusy;
             _btnChromeStop.Enabled = cv.CanStop;

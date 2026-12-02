@@ -40,7 +40,6 @@ namespace Jusur
 
     public sealed class ChromeLauncher
     {
-        private readonly JusurConfig _cfg;
         private readonly HookManager _hooks;
         private readonly EventStore _events;
         private int _rootPid;
@@ -48,7 +47,6 @@ namespace Jusur
 
         public ChromeLauncher(JusurConfig cfg, HookManager hooks, EventStore events)
         {
-            _cfg = cfg;
             _hooks = hooks;
             _events = events;
         }

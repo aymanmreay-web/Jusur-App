@@ -9,7 +9,7 @@
 ; build\hook\*.dll first, then calls ISCC on this file.
 
 #define MyAppName "Jusur"
-#define MyAppVersion "1.0.5"
+#define MyAppVersion "1.0.6"
 #define MyAppPublisher "م. أيمن مريعي"
 #define MyAppExeName "Jusur.exe"
 
@@ -30,7 +30,7 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
-OutputBaseFilename=Jusur-Setup-1.0.5
+OutputBaseFilename=Jusur-Setup-1.0.6
 SetupIconFile=..\assets\icons\jusur-app.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName=Jusur {#MyAppVersion}

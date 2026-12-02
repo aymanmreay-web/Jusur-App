@@ -1,60 +1,151 @@
 # Jusur Clean v2 — Build Progress
 
-## NEXT STAGE (registered 2026-12-02, NOT built) — 1.0.6 «متصفح كروم المحمي»
-Owner staging order (2026-12-02 03:15): «لازم مراحل العمل» — stages
-ship separately, each verified by him before the next begins.
-1.0.3 (interface) shipped alone; the 1.0.4 startup-survival round
-intervened because 1.0.3 would not start on his machine, and the
-1.0.5 hotfix round intervened because 1.0.4 crashed at launch on
-his machine (see both entries below), so this Chrome stage was
-re-registered from 1.0.4 → 1.0.5 → 1.0.6 and begins only after the
-owner verifies 1.0.5 on his machine and approves it. The spec is
-recorded here so nothing agreed is lost; none of it is built yet.
-- Feature: launch one of the user's EXISTING Chrome profiles
-  through Jusur. «محمي من الـVPN» (owner-confirmed meaning): the
-  browser exits DIRECTLY through Jusur (Syrian route), shielded
-  from Urban VPN. Jusur's own hook does the forcing — no
-  extensions, no external tools, no proxy flags (Chrome cannot do
-  SOCKS auth; the hook carries the engine's credentials itself).
-- Profile enumeration: parse %LocalAppData%\Google\Chrome\User
-  Data\Local State JSON → profile.info_cache (key = profile
-  directory: Default, Profile 1, Profile 4, …; value name =
-  display name). chrome.exe located via registry App Paths plus
-  the standard per-user/per-machine paths. Missing Chrome or no
-  profiles → the card shows an honest empty state («كروم غير
-  موجود على هذا الجهاز»).
-- Dashboard card «متصفح كروم المحمي» (same construction discipline
-  as 1.0.3 — grids, AutoSize, no absolute positioning, no
-  ListView/NumericUpDown): a ComboBox listing the found profiles
-  by display name (directory shown as subtext/detail), تشغيل /
-  إيقاف buttons, a state line (stopped / running + hooked-process
-  count for that Chrome tree), and the honest subtext: «يخرج عبر
-  جسور مباشرة — إن توقف المحرك يتعطل المتصفح ولا يتسرب عبر VPN».
-- Persistence: the chosen profile directory is stored in
-  JusurConfig (roundtrip-covered) and pre-selected on start.
-- Launch: start chrome.exe SUSPENDED with
-  --profile-directory="<dir>" (default user-data dir), inject the
-  hook DLL (64-bit; the 32-bit DLL exists if ever needed) using
-  the SAME injector the WhatsApp path uses, then resume. Children
-  inherit via the hook's CreateProcess interception. The root PID
-  is tracked in AppManager alongside the WhatsApp tracking. If
-  that profile is already running OUTSIDE Jusur (chrome.exe alive
-  with the same profile and NO hook marker Local\JusurHook-<pid>),
-  do not launch a twin — the card reports honestly («يعمل خارج
-  جسور — أغلقه أولاً لتشغيله محمياً»).
-- Stop: graceful — CloseMainWindow on the root process, escalate
-  to tree-kill only after a timeout; clear the tracked state.
-- Scope guards: Chrome is NOT added to the firewall lock set and
-  is NOT treated as a guard violation when absent/stopped; the
-  guard's leak logic stays WhatsApp-only. Engine death fails the
-  hooked Chrome closed inherently (its connects fail) — no extra
-  code beyond not adding fallbacks.
-- Selftest: Local State parsing (synthetic JSON: Default +
-  Profile 1 + Profile 4 → names/dirs; malformed JSON → empty, no
-  throw), chosen-profile config roundtrip, launch-argument
-  construction. Suite stays fully green; compile clean at
-  langversion 7.2 AND 5. Ship as 1.0.6 via the update channel
-  with unauthenticated verification, as its own stage.
+## 1.0.6 2026-12-02 — finish-everything round: hook forensics + detection + interfaces + Chrome launcher
+Owner order 2026-12-02 04:39 cancelled staging («قم ببرمجة مشغّل
+كروم وانه كل شئ واصلح الواجهات و انه كل المطلوب وكفاك مماطلة»):
+this one version carries everything that was staged — the hook
+forensic/fix round, the Normal-WhatsApp detection add-on, the full
+interface rework, and the Chrome launcher registered above (its
+"NEXT STAGE" entry is replaced by this shipped record). No stage
+remains registered after this round except what the owner orders.
+
+### Hook forensics (evidence: owner report 2026-12-02 04:34)
+Proven from source, ranked:
+1. The marker was counted as proof of live hooks, but DllMain
+   creates it BEFORE config/DPAPI validation — a process whose
+   hook.cfg is unreadable or whose DPAPI-LocalMachine blob fails
+   carries the marker with INERT hooks and connects directly.
+   Separately, failure events were gated behind 3 failed sweeps at
+   the 2 s guard cadence: launch 1's pid 14068 spawned, connected
+   directly and was cut before its warning could ever fire.
+2. Injector never read the remote thread's exit code: a
+   LoadLibraryW that returned NULL inside the target (the
+   AppContainer cannot-read-the-DLL signature) was indistinguishable
+   from a slow success; the marker poll was 2 s.
+3. Deploy() set NO ACLs. The data-dir ACL names SYSTEM,
+   Administrators and Users only — nothing for ALL APPLICATION
+   PACKAGES (S-1-15-2-1), the SID AppContainer processes (WhatsApp's
+   WebView2 children) are judged by. The full-trust root reads the
+   DLL like a normal process; the children cannot — the exact
+   partial-success pattern in the report (root + some processes
+   hooked, late WebView2 children never).
+4. Marker namespace: named objects created inside an AppContainer
+   live in its isolated object directory, invisible under Local\
+   from outside — the marker alone can never prove a WebView2
+   child's hook either way.
+5. Discovery was parent-chain only (TreeOf from the root): WebView2
+   processes spawned through brokers or reparented escaped both the
+   sweep and leak classification; CutApp killed only the snapshot
+   tree and never reset HookedCount (the report's stale
+   «عمليات محقونة الآن: 4» with Beta stopped) and orphans survived.
+6. Update port race (2026-12-02 03:21): engine Start bound once
+   with no retry, and --apply-update ignored WaitForExit's timeout
+   result and relaunched regardless.
+Fixes shipped: verification is now marker OR module-enumeration
+(namespace-free), waits 6 s; Inject returns a structured
+InjectResult (stage + Win32 error + thread exit code, the
+LoadLibrary-NULL case named explicitly); Deploy() creates hook\logs
+and grants S-1-15-2-1 ReadAndExecute on the hook folder (inherited
+by DLLs + hook.cfg) and Modify on logs only; the DLL (now
+"JusurHook 1.0.6") logs to logs\hook-<pid>.log with a legacy-path
+fallback and records marker/cfg/DPAPI outcomes WITH GetLastError;
+the guard sweeps and classifies the app's FOREST (root tree +
+package-folder processes + msedgewebview2.exe tied by command line
+via NtQueryInformationProcess — the package family name sits in
+their --user-data-dir); the FIRST failure events immediately with
+pid + image + stage + the hook's own last log line, and a recovery
+event fires when a failed pid verifies; cuts/stops/root-death kill
+the whole forest from a fresh snapshot and reset the counts;
+engine Start retries address-in-use binds for ~10 s;
+--apply-update aborts when the old process survives its 60 s wait
+and waits up to 15 s for both proxy ports to free before relaunch.
+Instrumented for the owner's next launch to decide what remains a
+hypothesis (whether the file-ACL denial or the namespace isolation
+dominated for the WebView2 markers): the new per-attempt stage/error
+events plus DLL-side gle logging distinguish them — a
+"loadlibrary" stage means the file was unreadable; a "verify"
+stage with a DLL log line "marker=created" means namespace
+isolation. Windows injection cannot be reproduced from the
+sandbox; nothing here is called runtime-proven until his PC shows
+it.
+
+### Detection (owner: «واتس العادي غير ظاهر او غير موجود»)
+Traced Packages.Find for both ids: one identical code path, no
+Normal-specific silent drop in ranking/SelectVerified; the
+report's own meta («واتساب العادي: متوقف») proves Normal WAS
+detected on his machine — the invisibility was the dashboard
+card's rendering (fixed in the interface segment). Startup now
+logs one explicit event per app (wa_detected: path + version /
+wa_not_detected: stated plainly), and AppView already carried an
+honest Installed + StateText («غير مثبّت» vs «متوقف»).
+
+### Interfaces (owner screenshots of real 1.0.5: Settings + Wizard + main)
+Unifying cause of the main-window defects: Section() put content
+in a Percent-100 row under AutoSize root rows; on real .NET
+Framework a Percent row measures at ~nothing during preferred-size
+calculation, so sections were capped at a fraction of their content
+and the overflow clipped (tiles cut, apps card = two bare color
+rectangles, instant state = 1 of 8 rows). Mono measures Percent
+rows by content — why sandbox probes passed. Fixes: Section content
+row is AutoSize (Percent kept only for the events section, whose
+root row is definite); the same Percent disease removed from the
+pipeline/middle/summary/tiles grids; AppRow/SimpleRow rebuilt
+(name AutoSize, state wraps with tooltip, buttons fitted);
+UiFit.FitButton (TextRenderer-measured minimums — «تصغير» no longer
+renders «تصح») applied to header/app/dialog/events/wizard/update/
+safe-exit buttons; UiFit.WrapLabel (AutoSize + Anchor Left|Right,
+never Dock=Fill) applied to every wrapping label; instant state
+gained the DNS row and the tunnel row is now «الخروج عبر النفق»;
+Settings: label column 245→300, captions shortened with hints as
+smaller muted sub-labels, fields min-width 190, and feedback +
+buttons moved to a PINNED footer outside the scroll area
+(ClientSize 640x680); Wizard: intro/password labels anchored-wrap,
+steps grid in a scrolling panel at preferred height (rows 5–8
+reachable), name/detail columns 40/60 (no more «المسؤ/ول»),
+ClientSize 680x640; tiles gained real padding; MainForm minimum
+height 720. The --screenshot harness now also renders safeexit.png
+and update.png (6 shots).
+
+### Chrome launcher («متصفح كروم المحمي») — built per the registered spec
+New src/ChromeLauncher.cs + dashboard card (new root row above the
+events section). Profiles enumerated from Local State
+profile.info_cache (directory + display name); ComboBox by display
+name; choice persisted in JusurConfig.ChromeProfileDir
+(roundtrip-tested); chrome.exe via App Paths registry + standard
+paths; absent Chrome/profiles → honest empty states. Launch:
+engine ensured, hook deployed, chrome.exe created SUSPENDED with
+--profile-directory="<dir>", injected with the same injector,
+resumed; children inherit via the hook. A profile already running
+outside Jusur (command-line match, hook not verified) is refused
+honestly on the card; a profile already running protected is
+adopted. Stop: CloseMainWindow, ~3 s grace, then forest kill. Card
+shows state + verified hooked-process count and the honest line:
+the profile exits through Jusur directly, and if the engine stops
+its connection dies rather than leaking via the VPN. Chrome is NOT
+in the firewall lock set; the guard stays WhatsApp-only. Events:
+chrome_started/chrome_stopped/chrome_launch_failed/chrome_outside.
+
+### Verification (sandbox)
+Compile clean at langversion 5 AND 7.2; the net48 -nostdlib
+reference-assembly gate passes at both; selftest 122 passed /
+0 failed (was 100 — new: forest matcher + composition, bind retry
+×3, ports-free ×3, ACL plan, detection templates, Chrome Local
+State parse incl. «Profile 4» + malformed → empty, launch-args,
+command-line profile matching ×3, config chrome roundtrip);
+--screenshot renders all 6 forms under mono/Xvfb (construction
+smoke only — mono pixels are not a layout verdict). Channel exe =
+langversion-5 build + win32icon + PE-resource manifest embed
+verified leaf-by-leaf (10 leaves carried byte-identically, manifest
+leaf == src/app.manifest 1.0.6.0); selftest re-run green AFTER the
+embed. Hook DLLs rebuilt with the in-tree zig (64 f6a923c7…, 32
+bcba1720…). update/ regenerated for 1.0.6 and verified
+unauthenticated end-to-end after the push.
+DELIVERY NOTE (plain): the owner's working delivery is his local
+build — git pull + installer\build-setup.ps1 on his PC (real csc);
+every owner-built version ran, every sandbox-built channel binary
+failed on his machine in the 1.0.3–1.0.5 rounds. The channel copy
+above is for the record/future.
+
 
 ## 1.0.5 2026-12-02 — hotfix: Framework-missing API killed every launch
 Owner's 1.0.4 crash.log (the 1.0.4 crash guard working as designed)
