@@ -41,7 +41,7 @@
 #pragma comment(lib, "crypt32.lib")
 #endif
 
-#define HOOK_VERSION "JusurHook 1.0.6"
+#define HOOK_VERSION "JusurHook 1.0.7"
 
 __declspec(dllexport) const char* JusurHookVersion(void) { return HOOK_VERSION; }
 
@@ -108,7 +108,7 @@ static volatile LONG g_logLines = 0;
 
 static WCHAR g_dllPathW[MAX_PATH];
 static char  g_dirA[MAX_PATH];      // directory of this DLL, ANSI
-static char  g_logPathA[MAX_PATH];  // <dir>\logs\hook-<pid>.log (1.0.6+: the
+static char  g_logPathA[MAX_PATH];  // <dir>\logs\hook-<pid>.log (1.0.7+: the
                                     // logs subfolder carries the AppContainer
                                     // write grant; the DLL folder does not)
 static char  g_logPathLegacyA[MAX_PATH]; // <dir>\hook-<pid>.log (fallback)

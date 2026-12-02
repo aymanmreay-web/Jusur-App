@@ -54,6 +54,26 @@ namespace Jusur
         // children and no marker ever appeared.
         public const string AllApplicationPackagesSid = "S-1-15-2-1";
 
+        // ALL RESTRICTED APPLICATION PACKAGES — 1.0.6 granted ONLY
+        // AllApplicationPackagesSid above and the field report (owner,
+        // 2026-12-02 05:55-05:56, still on 1.0.6) still shows
+        // "LoadLibraryW returned NULL" for every msedgewebview2.exe
+        // CHILD (renderer/GPU/utility) while the WebView2 BROWSER root
+        // process and plain WhatsApp Beta process inject fine. That
+        // split is the signature of a RESTRICTED AppContainer token:
+        // WebView2's renderer/GPU/utility processes run with a LowBox
+        // token that carries a restricted-SID list, and Windows' access
+        // check for such a token requires the DACL to satisfy BOTH the
+        // normal group list AND the restricted-SID list separately. The
+        // restricted-SID list replaces S-1-15-2-1 with S-1-15-2-2 (ALL
+        // RESTRICTED APPLICATION PACKAGES) for exactly this process
+        // class — granting only the first SID passes the first check
+        // and fails the second, so CreateFile/MapViewOfFile on the DLL
+        // is denied and LoadLibraryW returns NULL, while the
+        // non-restricted browser-root AppContainer (which still carries
+        // S-1-15-2-1 in BOTH lists) loads it fine. Grant both SIDs.
+        public const string AllRestrictedApplicationPackagesSid = "S-1-15-2-2";
+
         public string HookLogPath(int pid)
         {
             string inLogs = Path.Combine(LogsDir, "hook-" + pid + ".log");
@@ -94,13 +114,18 @@ namespace Jusur
             try
             {
                 SecurityIdentifier appPackages = new SecurityIdentifier(AllApplicationPackagesSid);
+                SecurityIdentifier restrictedPackages = new SecurityIdentifier(AllRestrictedApplicationPackagesSid);
                 InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
                 AddDirectoryRule(HookDir, new FileSystemAccessRule(appPackages,
+                    FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+                AddDirectoryRule(HookDir, new FileSystemAccessRule(restrictedPackages,
                     FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
                 AddDirectoryRule(HookDir, new FileSystemAccessRule(
                     new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
                     FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
                 AddDirectoryRule(LogsDir, new FileSystemAccessRule(appPackages,
+                    FileSystemRights.Modify, inherit, PropagationFlags.None, AccessControlType.Allow));
+                AddDirectoryRule(LogsDir, new FileSystemAccessRule(restrictedPackages,
                     FileSystemRights.Modify, inherit, PropagationFlags.None, AccessControlType.Allow));
                 return true;
             }

@@ -843,11 +843,31 @@ namespace Jusur
             // host supports SID parsing (mono may not — then SKIP).
             Check("hookacl.sid-value", HookManager.AllApplicationPackagesSid == "S-1-15-2-1",
                 HookManager.AllApplicationPackagesSid);
+            // 1.0.7: WebView2 renderer/GPU/utility children run in a
+            // RESTRICTED AppContainer (a LowBox token with a
+            // restricted-SID list). Windows' access check for such a
+            // token requires the DACL to satisfy the normal group list
+            // AND the restricted-SID list separately, and the
+            // restricted list carries S-1-15-2-2 in place of
+            // S-1-15-2-1 — granting only the first SID (1.0.6) passed
+            // the first check and failed the second, so the DLL read
+            // was denied and LoadLibraryW returned NULL inside exactly
+            // those child processes while the non-restricted browser
+            // root injected fine. Both SIDs must now be distinct and
+            // both must be granted (ApplyHookAcls checked below).
+            Check("hookacl.restricted-sid-value",
+                HookManager.AllRestrictedApplicationPackagesSid == "S-1-15-2-2",
+                HookManager.AllRestrictedApplicationPackagesSid);
+            Check("hookacl.sids-distinct",
+                HookManager.AllApplicationPackagesSid != HookManager.AllRestrictedApplicationPackagesSid);
             try
             {
                 System.Security.Principal.SecurityIdentifier sid =
                     new System.Security.Principal.SecurityIdentifier(HookManager.AllApplicationPackagesSid);
                 Check("hookacl.sid-parses", sid.Value == "S-1-15-2-1", sid.Value);
+                System.Security.Principal.SecurityIdentifier restrictedSid =
+                    new System.Security.Principal.SecurityIdentifier(HookManager.AllRestrictedApplicationPackagesSid);
+                Check("hookacl.restricted-sid-parses", restrictedSid.Value == "S-1-15-2-2", restrictedSid.Value);
             }
             catch { Console.WriteLine("SKIP hookacl.sid-parses (host cannot parse SIDs)"); }
         }

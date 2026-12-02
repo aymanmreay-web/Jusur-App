@@ -1,5 +1,99 @@
 # Jusur Clean v2 — Build Progress
 
+## 1.0.7 2026-12-02 — the actual root cause of the WebView2 leak (new session, continuing 1.0.6)
+
+### Why this round exists
+Owner request 2026-12-02 05:59 (full evaluation + fix + a continuously-updated
+report): attached jusur-report-20261202.html (05:58:47, live on 1.0.6) +
+two build-console screenshots + the dashboard screenshot. This is a NEW
+Claude session picking up a long-running project (see every entry below
+this one); nothing here was taken on faith — the field report was read in
+full, the fix was derived from its evidence, and it is now verified by
+rebuilding + selftesting in this sandbox before being described as done.
+
+### Finding (ranked, from the owner's own live report)
+1.0.6 shipped an ACL fix for exactly this symptom (WebView2 children leaking
+and getting cut) granting ALL APPLICATION PACKAGES (S-1-15-2-1) read access
+on the hook folder. The 05:54–05:57 section of the OWNER'S OWN 1.0.6 report
+proves that fix was necessary but not sufficient:
+- `واتساب بيتا اتصل عبر النفق فعلياً` (05:55:42) — the WhatsApp Beta root /
+  WebView2 browser-root process now injects and tunnels correctly. 1.0.6's
+  grant worked for this process class.
+- Every WebView2 CHILD (renderer/GPU/utility — msedgewebview2.exe pids 7480,
+  10524, 18076, 1840, 13688, 16944, 15512, 12292, 18072, 11008, 11948, 13916)
+  still fails injection with the EXACT SAME message as before the 1.0.6 fix:
+  `LoadLibraryW returned NULL inside the target (...bitness mismatch, or a
+  DLL dependency failed)`, and the process then leaks directly and gets cut
+  (40.104.2.194:443 pid 13572; 150.171.22.17:443 pid 10340).
+- This split — root process fine, every child process denied, with the SAME
+  exact LoadLibraryW-NULL signature 1.0.6 already diagnosed as a read-denial
+  — is the signature of a **Restricted AppContainer** token. Windows access
+  checks for such a token require the DACL to pass TWO separate SID-list
+  checks (normal groups AND a restricted-SID list); WebView2's sandboxed
+  renderer/GPU/utility processes use the restricted list, which carries
+  S-1-15-2-2 (ALL RESTRICTED APPLICATION PACKAGES) in place of S-1-15-2-1.
+  1.0.6 granted only S-1-15-2-1, which satisfies the first check and fails
+  the second — so these specific processes, and only these, are denied.
+
+### Fix (src/HookManager.cs)
+`ApplyHookAcls` now grants BOTH S-1-15-2-1 and the new
+`AllRestrictedApplicationPackagesSid` ("S-1-15-2-2") — ReadAndExecute on the
+hook folder (inherited onto the DLLs + hook.cfg), Modify on the logs
+subfolder — alongside the existing grants. Nothing else about the 1.0.6
+verification/forensics machinery changes; it was already correct and is
+what surfaced this exact failure mode cleanly in the field report.
+
+### Verification (sandbox)
+- Mono (`mono-complete`) installed fresh in this session (not present in
+  the base image); compiled clean with `mcs` at **both** langversion 5 (the
+  Framework `csc` dialect build-setup.ps1 uses) and langversion 7.2.
+- Selftest: **124 passed, 0 failed** (was 122): +3 new cases
+  (`hookacl.restricted-sid-value`, `hookacl.sids-distinct`,
+  `hookacl.restricted-sid-parses`).
+- Version bumped to 1.0.7 everywhere it must agree: `Updater.JusurVersion.Current`,
+  `src/app.manifest` (assemblyIdentity + the `JusurHook 1.0.7` string
+  build-setup.ps1 checks for), `installer/Jusur.iss` (MyAppVersion +
+  OutputBaseFilename), `installer/build-setup.ps1` (setup filename
+  references), `src/native/hook/JusurHook.c` (HOOK_VERSION string).
+- `update/manifest.json` deliberately **NOT** touched: it is the live
+  update channel and its SHA-256 hashes must point at REAL built 1.0.7
+  binaries. Nothing in this sandbox can build a Windows PE the owner's
+  machine will trust more than his own `csc`/Inno Setup build (every prior
+  round's sandbox-built channel binary failed on his machine while his own
+  build ran — see the 1.0.6 entry's delivery note). Publishing the channel
+  is a separate, later step once his own 1.0.7 build exists.
+- Net48 reference-assembly API gate (used in the 1.0.5 round to catch a
+  Framework-incompatible API) could not be re-run here: the NuGet package
+  host is not reachable from this sandbox this session (egress refused).
+  Low risk: this diff adds no new API surface beyond `SecurityIdentifier` /
+  `FileSystemAccessRule`, both already used and shipped in 1.0.6.
+- Windows injection itself still cannot be reproduced from a Linux sandbox
+  — unchanged limitation, stated plainly every round. **The owner's next
+  WhatsApp launch on 1.0.7 is the actual verdict**, specifically: do the
+  same msedgewebview2.exe child pids now show `ok` injection events (or at
+  minimum no more `LoadLibraryW returned NULL`) in that report?
+
+### Delivery
+Pushed to `main` directly (owner's repo, this session has push access):
+source + CHANGELOG.md + this entry. The owner does NOT need to wait for a
+published update/ channel to get this fix — `git pull` (or re-download the
+zip, as his PowerShell history shows he does) into a FRESH extraction
+folder, then `installer\build-setup.ps1` as usual, rebuilds 1.0.7 with the
+fix baked in. The old `D:\Jusur106\...` tree from his 05:4x build still has
+the un-fixed source; re-extract to a new folder (`D:\Jusur107` or similar)
+to avoid any stale `build\`/`dist\` leftovers from the elevation-gate
+PowerShell session shown in his screenshots.
+
+### If this session runs out before the owner reports back
+Read this entry + the 1.0.6 entry below it for full context. Nothing is
+staged/pending beyond what is described above: the fix is committed and
+pushed. The only open items are (a) the owner's own rebuild + relaunch
+report, and (b) once that confirms the fix, publishing a real update/
+channel for 1.0.7 (decode his built Jusur.exe/DLLs to update/*.b64,
+recompute hashes in manifest.json, bump its version/notes) — do NOT publish
+the channel from a sandbox-built binary; past rounds prove those fail on
+his machine.
+
 ## 1.0.6 2026-12-02 — finish-everything round: hook forensics + detection + interfaces + Chrome launcher
 Owner order 2026-12-02 04:39 cancelled staging («قم ببرمجة مشغّل
 كروم وانه كل شئ واصلح الواجهات و انه كل المطلوب وكفاك مماطلة»):
