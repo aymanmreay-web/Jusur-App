@@ -21,6 +21,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -322,16 +323,27 @@ namespace Jusur
 
             // 1 — wait for the app to exit (its own exe file is locked
             // for writing while it lives; renaming still works, but the
-            // hook DLLs must be unloaded everywhere first).
+            // hook DLLs must be unloaded everywhere first). The wait
+            // RESULT is honored: the old code ignored a timeout and
+            // swapped + relaunched anyway, and the new instance then
+            // died binding ports the old one still held (2026-12-02
+            // 03:21). A still-alive old process aborts the update.
+            bool exited = true;
             try
             {
                 if (waitPid > 0)
                 {
                     Process p = Process.GetProcessById(waitPid);
-                    p.WaitForExit(60000);
+                    exited = p.WaitForExit(60000);
                 }
             }
-            catch { }
+            catch { exited = true; }   // already gone
+            if (!exited)
+            {
+                if (events != null) events.Add("update_apply_failed", "error", "",
+                    "النسخة السابقة لم تُغلق خلال 60 ثانية — أُجهض التحديث قبل أي استبدال");
+                return 1;
+            }
             Thread.Sleep(600);
 
             // 2 — read the staged manifest.
@@ -384,6 +396,18 @@ namespace Jusur
                 }
                 if (events != null) events.Add("update_apply_failed", "error", "", "تعذّر استبدال الملف: " + failAt);
                 Relaunch(installDir);
+                return 1;
+            }
+
+            // 3b — the proxy ports must be FREE before the relaunch:
+            // the exiting instance's listeners can outlive its process
+            // object in the OS for a few seconds. (The new engine also
+            // retries binding for ~10 s; this wait keeps the swap from
+            // racing the release in the first place.)
+            int[] ports = UpdatePorts(dataDir);
+            if (!WaitForPortsFree(ports, 15000))
+            {
+                Rollback(installDir, m, events, "منافذ البروكسي ما زالت مشغولة بعد 15 ثانية من إغلاق النسخة السابقة");
                 return 1;
             }
 
@@ -452,6 +476,49 @@ namespace Jusur
             try { child.Kill(); } catch { }
             Rollback(installDir, m, events, "النسخة الجديدة بقيت 45 ثانية بلا نافذة وبلا تأكيد بدء — أُغلقت ورُجع للسابقة");
             return 1;
+        }
+
+        // The ports the new instance will bind, from the saved config
+        // (parsed directly — no config-load side effects here).
+        private static int[] UpdatePorts(string dataDir)
+        {
+            try
+            {
+                string path = Path.Combine(dataDir, "config.json");
+                if (!File.Exists(path)) return new int[] { 1080, 808 };
+                Dictionary<string, object> d = Json.ParseObject(File.ReadAllText(path));
+                return new int[] { Json.GetInt(d, "socksPort", 1080), Json.GetInt(d, "httpPort", 808) };
+            }
+            catch { return new int[0]; }
+        }
+
+        // True when every given loopback port can be bound (i.e. the
+        // previous instance fully released it), polling until the
+        // deadline. Probe listeners are stopped immediately. Static and
+        // selftested.
+        public static bool WaitForPortsFree(int[] ports, int timeoutMs)
+        {
+            if (ports == null || ports.Length == 0) return true;
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
+            {
+                bool allFree = true;
+                foreach (int port in ports)
+                {
+                    TcpListener probe = null;
+                    try
+                    {
+                        probe = new TcpListener(IPAddress.Loopback, port);
+                        probe.Start();
+                    }
+                    catch { allFree = false; }
+                    finally { if (probe != null) { try { probe.Stop(); } catch { } } }
+                    if (!allFree) break;
+                }
+                if (allFree) return true;
+                if (sw.ElapsedMilliseconds >= timeoutMs) return false;
+                Thread.Sleep(250);
+            }
         }
 
         private static Process Relaunch(string installDir)
@@ -539,9 +606,7 @@ namespace Jusur
             title.Text = "يتوفر إصدار جديد من جسور: " + _manifest.Version +
                 " (إصدارك الحالي " + JusurVersion.Current + ")";
             title.Font = UiFonts.Get(11f, FontStyle.Bold);
-            title.AutoSize = true;
-            title.MaximumSize = new Size(460, 0);
-            title.Dock = DockStyle.Fill;
+            UiFit.WrapLabel(title, 460);
             root.Controls.Add(title, 0, 0);
 
             TextBox notes = new TextBox();
@@ -557,9 +622,7 @@ namespace Jusur
             _status = new Label();
             _status.Text = "سيُتحقق من بصمة كل ملف قبل الاستبدال، وتبقى النسخة الحالية محفوظة للرجوع إليها.";
             _status.ForeColor = UiColors.Muted;
-            _status.AutoSize = true;
-            _status.MaximumSize = new Size(460, 0);
-            _status.Dock = DockStyle.Fill;
+            UiFit.WrapLabel(_status, 460);
             root.Controls.Add(_status, 0, 2);
 
             FlowLayoutPanel buttons = new FlowLayoutPanel();
@@ -577,13 +640,16 @@ namespace Jusur
             _applyButton.ForeColor = Color.White;
             _applyButton.FlatStyle = FlatStyle.Flat;
             _applyButton.Click += delegate { StartUpdate(); };
+            UiFit.FitButton(_applyButton);
             buttons.Controls.Add(_applyButton);
             _laterButton = new Button();
             _laterButton.Text = "لاحقاً";
             _laterButton.AutoSize = true;
             _laterButton.MinimumSize = new Size(100, 38);
             _laterButton.Margin = new Padding(0);
+            _laterButton.Font = UiFonts.Get(10f, FontStyle.Bold);
             _laterButton.Click += delegate { Close(); };
+            UiFit.FitButton(_laterButton);
             buttons.Controls.Add(_laterButton);
             root.Controls.Add(buttons, 0, 3);
         }

@@ -41,7 +41,7 @@
 #pragma comment(lib, "crypt32.lib")
 #endif
 
-#define HOOK_VERSION "JusurHook 1.0.0"
+#define HOOK_VERSION "JusurHook 1.0.6"
 
 __declspec(dllexport) const char* JusurHookVersion(void) { return HOOK_VERSION; }
 
@@ -108,7 +108,13 @@ static volatile LONG g_logLines = 0;
 
 static WCHAR g_dllPathW[MAX_PATH];
 static char  g_dirA[MAX_PATH];      // directory of this DLL, ANSI
-static char  g_logPathA[MAX_PATH];  // <dir>\hook-<pid>.log
+static char  g_logPathA[MAX_PATH];  // <dir>\logs\hook-<pid>.log (1.0.6+: the
+                                    // logs subfolder carries the AppContainer
+                                    // write grant; the DLL folder does not)
+static char  g_logPathLegacyA[MAX_PATH]; // <dir>\hook-<pid>.log (fallback)
+static DWORD g_markerErr = 0;       // GetLastError of the marker CreateEventW
+static DWORD g_cfgErr = 0;          // GetLastError of the hook.cfg read
+static DWORD g_cryptoErr = 0;       // GetLastError of CryptUnprotectData
 
 static char g_proxyHost[64];
 static unsigned short g_proxyPort = 1080;
@@ -128,9 +134,23 @@ static void HookLog(const char* msg) {
     JAppend(line, msg, sizeof(line)); JAppend(line, "\r\n", sizeof(line));
     h = CreateFileA(g_logPathA, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
                     NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return;
+    if (h == INVALID_HANDLE_VALUE) {
+        // The logs subfolder may not exist / not be writable for this
+        // token (older deployment): fall back to next-to-the-DLL.
+        h = CreateFileA(g_logPathLegacyA, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) return;
+    }
     WriteFile(h, line, (DWORD)JLen(line), &wrote, NULL);
     CloseHandle(h);
+}
+
+// Appends ": gle=<n>" to a message buffer (load-failure forensics).
+static void AppendGle(char* dst, DWORD gle, int cap) {
+    char num[12];
+    JAppend(dst, " gle=", cap);
+    U32ToStr(gle, num);
+    JAppend(dst, num, cap);
 }
 
 // Reentrancy guard (per-thread): hook bodies run fail-open while set.
@@ -155,8 +175,8 @@ static int LoadConfig(void) {
     JCopy(path, g_dirA, sizeof(path)); JAppend(path, "\\hook.cfg", sizeof(path));
     h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return -1;
-    if (!ReadFile(h, buf, sizeof(buf) - 1, &got, NULL)) { CloseHandle(h); return -1; }
+    if (h == INVALID_HANDLE_VALUE) { g_cfgErr = GetLastError(); return -1; }
+    if (!ReadFile(h, buf, sizeof(buf) - 1, &got, NULL)) { g_cfgErr = GetLastError(); CloseHandle(h); return -1; }
     CloseHandle(h);
     buf[got] = 0;
     g_proxyHost[0] = 0; g_proxyUser[0] = 0;
@@ -202,7 +222,7 @@ static int GetPassword(char* out, int cap) {
     if (!g_blob || !g_blobLen) { if (cap > 0) out[0] = 0; return 0; }
     in.pbData = g_blob; in.cbData = g_blobLen;
     plain.pbData = NULL; plain.cbData = 0;
-    if (!CryptUnprotectData(&in, NULL, NULL, NULL, NULL, CRYPTPROTECT_LOCAL_MACHINE, &plain)) return -1;
+    if (!CryptUnprotectData(&in, NULL, NULL, NULL, NULL, CRYPTPROTECT_LOCAL_MACHINE, &plain)) { g_cryptoErr = GetLastError(); return -1; }
     n = (int)plain.cbData; if (n > cap - 1) n = cap - 1; if (n < 0) n = 0;
     if (n > 0) memcpy(out, plain.pbData, n);
     out[n] = 0;
@@ -897,13 +917,33 @@ static DWORD WINAPI InitThread(LPVOID param) {
     (void)param;
     InitializeCriticalSection(&g_mapCs);
     InitializeCriticalSection(&g_poolCs);
-    if (LoadConfig() != 0) { HookLog("hook.cfg missing or invalid; hooks stay inert"); return 0; }
+    // First line in every process: which build loaded, and whether the
+    // marker event exists (Jusur-side verification reads this log when
+    // a process shows the DLL loaded but no marker — e.g. when the
+    // marker landed in an AppContainer's isolated object namespace).
+    {
+        char msg[160];
+        JCopy(msg, "loaded ", sizeof(msg)); JAppend(msg, HOOK_VERSION, sizeof(msg));
+        if (g_marker) JAppend(msg, "; marker=created", sizeof(msg));
+        else { JAppend(msg, "; marker=FAILED", sizeof(msg)); AppendGle(msg, g_markerErr, sizeof(msg)); }
+        HookLog(msg);
+    }
+    if (LoadConfig() != 0) {
+        char msg[128];
+        JCopy(msg, "hook.cfg missing or invalid; hooks stay inert", sizeof(msg));
+        AppendGle(msg, g_cfgErr, sizeof(msg));
+        HookLog(msg);
+        return 0;
+    }
     // Validate the password blob decrypts BEFORE any hook goes live; a bad
     // blob means inert hooks + a log line, never a half-broken process.
     if (g_blob && g_blobLen) {
         if (GetPassword(scratch, sizeof(scratch)) < 0) {
+            char msg[128];
             SecureZeroMemory(scratch, sizeof(scratch));
-            HookLog("proxy password decrypt failed; hooks stay inert");
+            JCopy(msg, "proxy password decrypt failed; hooks stay inert", sizeof(msg));
+            AppendGle(msg, g_cryptoErr, sizeof(msg));
+            HookLog(msg);
             return 0;
         }
         SecureZeroMemory(scratch, sizeof(scratch));
@@ -980,14 +1020,19 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
             JCopy(g_dirA, "C:\\ProgramData\\Jusur\\hook", sizeof(g_dirA));
         }
         JCopy(g_logPathA, g_dirA, sizeof(g_logPathA));
-        JAppend(g_logPathA, "\\hook-", sizeof(g_logPathA));
+        JAppend(g_logPathA, "\\logs\\hook-", sizeof(g_logPathA));
         { char num[12]; U32ToStr(GetCurrentProcessId(), num); JAppend(g_logPathA, num, sizeof(g_logPathA)); }
         JAppend(g_logPathA, ".log", sizeof(g_logPathA));
+        JCopy(g_logPathLegacyA, g_dirA, sizeof(g_logPathLegacyA));
+        JAppend(g_logPathLegacyA, "\\hook-", sizeof(g_logPathLegacyA));
+        { char num[12]; U32ToStr(GetCurrentProcessId(), num); JAppend(g_logPathLegacyA, num, sizeof(g_logPathLegacyA)); }
+        JAppend(g_logPathLegacyA, ".log", sizeof(g_logPathLegacyA));
         // Per-process marker so injectors never inject twice.
         {
             WCHAR name[64];
             BuildMarkerNameW(GetCurrentProcessId(), name, 64);
             g_marker = CreateEventW(NULL, TRUE, TRUE, name);
+            if (!g_marker) g_markerErr = GetLastError();
         }
         t = CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         if (t) CloseHandle(t);

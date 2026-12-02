@@ -98,6 +98,14 @@ namespace Jusur
                 case "wa_cut_unverified": return "قُطع {app} للأمان: لم يثبت مروره عبر النفق";
                 case "wa_open_outside": return "{app} مفتوح خارج جسور (نافذة حقيقية)";
                 case "wa_hook_failed": return "فشل حقن محوّل جسور في {app}";
+                case "wa_hook_injected": return "حُقن محوّل جسور في عملية من {app}";
+                case "wa_detected": return "عُثر على {app} مثبّتاً";
+                case "wa_not_detected": return "{app} غير مثبّت على هذا الجهاز";
+                case "hook_acl_failed": return "تعذّر ضبط صلاحيات مجلد المحوّل لحزم التطبيقات";
+                case "chrome_started": return "شُغّل متصفح كروم المحمي عبر جسور";
+                case "chrome_stopped": return "أُوقف متصفح كروم المحمي";
+                case "chrome_launch_failed": return "فشل تشغيل متصفح كروم المحمي";
+                case "chrome_outside": return "بروفايل كروم يعمل خارج جسور";
                 case "wa_launch_failed": return "فشل تشغيل {app}";
                 case "lock_applied": return "طُبق قفل جدار الحماية على {app}";
                 case "lock_failed": return "فشل قفل جدار الحماية لـ{app}";

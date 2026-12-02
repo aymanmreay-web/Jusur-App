@@ -56,6 +56,8 @@ namespace Jusur
         public string EngineText = "—";
         public string OutgoingText = "—";
         public string GuardText = "—";
+        public string DnsText = "—";
+        public ChromeView Chrome;
         public string TunnelText = "—";
         public string HookText = "—";
         public DateTime LastTunnelUtc = DateTime.MinValue;
@@ -74,6 +76,7 @@ namespace Jusur
         public ProxyEngine Engine { get; private set; }
         public HookManager Hooks { get; private set; }
         public FirewallLock Firewall { get; private set; }
+        public ChromeLauncher Chrome { get; private set; }
 
         private readonly NetworkMonitor _monitor;
         private readonly TunnelChecker _tunnel;
@@ -105,6 +108,7 @@ namespace Jusur
             Engine = new ProxyEngine(cfg, cfg.DataDir);
             Hooks = new HookManager(cfg, cfg.DataDir, appDir);
             Firewall = new FirewallLock(cfg);
+            Chrome = new ChromeLauncher(cfg, Hooks, events);
             _monitor = new NetworkMonitor(cfg);
             _tunnel = new TunnelChecker(cfg, Engine.Dns);
             _steps = new PipelineStep[]
@@ -146,6 +150,11 @@ namespace Jusur
                     Events.Add("lock_failed", "warn", "", err);
             }
             RefreshPackages();
+            // Detection must be SAYABLE (owner, 2026-12-02: «واتس العادي
+            // غير ظاهر او غير موجود»): one explicit event per app at
+            // every startup — found (path + version) or not found.
+            LogDetection("beta");
+            LogDetection("normal");
             _monitor.Changed += OnNetworkChanged;
             _monitor.Start();
             _guardThread = new Thread(GuardLoop) { IsBackground = true, Name = "JusurGuard" };
@@ -263,6 +272,20 @@ namespace Jusur
 
         private AppRuntime RuntimeOf(string which) { return which == "beta" ? _beta : _normal; }
 
+        private void LogDetection(string which)
+        {
+            AppRuntime rt = RuntimeOf(which);
+            WaPackage pkg;
+            lock (_lock) { pkg = rt.Package; }
+            if (pkg != null)
+                Events.Add("wa_detected", "ok", which,
+                    pkg.InstallLocation + " — الإصدار " + pkg.Version);
+            else
+                Events.Add("wa_not_detected", "warn", which,
+                    "لم يُعثر على الحزمة " + (which == "beta" ? Packages.BetaPackageName : Packages.NormalPackageName)
+                    + " في أي مصدر اكتشاف (سجل الحزم / WindowsApps / مستودع الحزم)");
+        }
+
         private void SetStep(string key, StepState state, string text)
         {
             lock (_lock)
@@ -363,6 +386,8 @@ namespace Jusur
                 }
                 SetStep("hook", StepState.Ok, "منشور");
                 Events.Add("hook_deployed", "ok", which, Hooks.HookDir);
+                if (Hooks.LastAclError.Length > 0)
+                    Events.Add("hook_acl_failed", "warn", which, Hooks.LastAclError);
             }
             else SetStep("hook", StepState.Off, "معطّل من الإعدادات");
 
@@ -410,6 +435,48 @@ namespace Jusur
             return "";
         }
 
+        // ---------------- Chrome launcher ----------------
+        // Blocking like LaunchApp (engine start can take seconds with
+        // the bind retry). Call from a worker thread. Returns "" on
+        // success, else an Arabic error for the user.
+        public string LaunchChrome()
+        {
+            if (string.IsNullOrEmpty(Config.ChromeProfileDir))
+                return "اختر بروفايل كروم أولاً.";
+            if (!Engine.IsRunning)
+            {
+                if (!Engine.Start())
+                {
+                    Events.Add("chrome_launch_failed", "error", "", "المحرك لا يعمل: " + Engine.LastError);
+                    return "محرك جسور لا يعمل: " + Engine.LastError;
+                }
+                Events.Add("engine_started", "ok", "", "شُغّل عند تشغيل كروم المحمي");
+            }
+            if (!Hooks.Deployed)
+            {
+                if (!Hooks.Deploy())
+                {
+                    Events.Add("chrome_launch_failed", "error", "", "فشل نشر المحوّل: " + Hooks.LastError);
+                    return "فشل نشر محوّل جسور: " + Hooks.LastError;
+                }
+                Events.Add("hook_deployed", "ok", "", Hooks.HookDir);
+                if (Hooks.LastAclError.Length > 0)
+                    Events.Add("hook_acl_failed", "warn", "", Hooks.LastAclError);
+            }
+            return Chrome.Launch(Config.ChromeProfileDir);
+        }
+
+        public void StopChrome()
+        {
+            Chrome.Stop();
+        }
+
+        public void SetChromeProfile(string dir)
+        {
+            Config.ChromeProfileDir = dir ?? "";
+            try { Config.Save(); } catch { }
+        }
+
         private string FailLaunch(string which, string message)
         {
             Events.Add("wa_launch_failed", "error", which, message);
@@ -417,13 +484,21 @@ namespace Jusur
             return message;
         }
 
+        // Stops the package's ENTIRE forest — every root's tree plus
+        // every process running from the package folder and every
+        // WebView2 tied to it by command line. Killing only the roots
+        // left orphaned WebView2 children alive after a cut (the
+        // 2026-12-02 report still counted 4 «injected» processes with
+        // the app stopped).
         private void StopPackageProcesses(WaPackage pkg, List<ProcInfo> snap)
         {
+            HashSet<int> forest = ProcessTree.ForestOf(pkg, snap, 0);
             foreach (ProcInfo p in snap)
             {
                 if (Packages.IsRootProcess(pkg, p))
-                    ProcessTree.KillTree(p.Pid, snap);
+                    foreach (int pid in ProcessTree.TreeOf(p.Pid, snap)) forest.Add(pid);
             }
+            ProcessTree.KillForest(forest, 0);
         }
 
         public void StopApp(string which)
@@ -439,6 +514,9 @@ namespace Jusur
                 rt.LaunchedByJusur = false;
                 rt.RootPid = 0;
                 rt.ConnSeen = false;
+                rt.HookedCount = 0;
+                rt.HookFailCounts.Clear();
+                rt.HookFailReported.Clear();
                 rt.State = pkg != null ? AppStateKind.Stopped : AppStateKind.NotInstalled;
             }
             Events.Add("wa_stopped", "info", which, "بأمر المستخدم");
@@ -447,14 +525,28 @@ namespace Jusur
         private void CutApp(AppRuntime rt, List<ProcInfo> snap, string eventType, string detail)
         {
             int root = 0;
-            lock (_lock) { root = rt.RootPid; }
-            if (root > 0) ProcessTree.KillTree(root, snap);
-            else if (rt.Package != null) StopPackageProcesses(rt.Package, snap);
+            WaPackage pkg;
+            lock (_lock) { root = rt.RootPid; pkg = rt.Package; }
+            // Whole-forest cut from a FRESH snapshot (the caller's
+            // snapshot predates the leak classification): root tree +
+            // package-folder processes + command-line-tied WebView2,
+            // including orphans whose parents already died.
+            List<ProcInfo> fresh = ProcessTree.Snapshot();
+            if (pkg != null)
+            {
+                HashSet<int> forest = ProcessTree.ForestOf(pkg, fresh, root);
+                if (forest.Count == 0 && root > 0) forest.Add(root);
+                ProcessTree.KillForest(forest, root);
+            }
+            else if (root > 0) ProcessTree.KillTree(root, fresh);
             lock (_lock)
             {
                 rt.LaunchedByJusur = false;
                 rt.RootPid = 0;
                 rt.ConnSeen = false;
+                rt.HookedCount = 0;
+                rt.HookFailCounts.Clear();
+                rt.HookFailReported.Clear();
                 rt.State = AppStateKind.Stopped;
             }
             Events.Add(eventType, "error", rt.Which, detail);
@@ -536,6 +628,7 @@ namespace Jusur
         {
             StopApp("beta");
             StopApp("normal");
+            if (Chrome.IsRunning) { try { Chrome.Stop(); } catch { } }
             Engine.Stop();
             Events.Add("engine_stopped", "info", "", "إيقاف آمن");
             if (removeLocks)
@@ -747,37 +840,69 @@ namespace Jusur
                 foreach (ProcInfo p in snap) if (p.Pid == rootPid) { alive = true; break; }
                 if (!alive)
                 {
+                    // The root exited: its WebView2 children may live on
+                    // as orphans — kill the whole forest so nothing of
+                    // the app survives the session it belonged to.
+                    HashSet<int> orphans = ProcessTree.ForestOf(pkg, snap, rootPid);
+                    orphans.Remove(rootPid);
+                    if (orphans.Count > 0) ProcessTree.KillForest(orphans, 0);
                     lock (_lock)
                     {
                         rt.LaunchedByJusur = false; rt.RootPid = 0; rt.ConnSeen = false;
+                        rt.HookedCount = 0;
+                        rt.HookFailCounts.Clear();
+                        rt.HookFailReported.Clear();
                         rt.State = AppStateKind.Stopped;
                     }
                     Events.Add("wa_stopped", "info", rt.Which, "خرج التطبيق من تلقائه");
                     return;
                 }
-                HashSet<int> tree = ProcessTree.TreeOf(rootPid, snap);
+                // The app's forest, not just the root's parent chain:
+                // WebView2 children spawned through brokers/reparented
+                // escaped the old sweep entirely (owner report: a pid
+                // leaked with NO injection attempt and NO warning).
+                HashSet<int> tree = ProcessTree.ForestOf(pkg, snap, rootPid);
 
                 // Injection sweep.
                 if (Config.HookEnabled && Hooks.Deployed)
                 {
                     HookSweepResult res = Hooks.Sweep(tree);
+                    Dictionary<int, string> imageOf = new Dictionary<int, string>();
+                    foreach (ProcInfo p in snap) imageOf[p.Pid] = p.ExeName;
                     lock (_lock)
                     {
                         rt.HookedCount = res.HookedNow;
+                        foreach (int pid in res.NewlyHooked)
+                        {
+                            if (rt.HookFailReported.Contains(pid))
+                            {
+                                rt.HookFailReported.Remove(pid);
+                                Events.Add("wa_hook_injected", "ok", rt.Which, "pid " + pid);
+                            }
+                        }
                         foreach (KeyValuePair<int, string> kv in res.Failures)
                         {
                             int n;
                             rt.HookFailCounts.TryGetValue(kv.Key, out n);
                             rt.HookFailCounts[kv.Key] = n + 1;
-                            if (n + 1 >= 3 && !rt.HookFailReported.Contains(kv.Key))
+                            // FIRST failure reports immediately. The old
+                            // "3 failed sweeps" gate let a process spawn,
+                            // connect directly and be cut before its
+                            // warning ever fired (launch 1, 2026-12-02).
+                            if (!rt.HookFailReported.Contains(kv.Key))
                             {
                                 rt.HookFailReported.Add(kv.Key);
-                                Events.Add("wa_hook_failed", "warn", rt.Which, "pid " + kv.Key + ": " + kv.Value);
+                                string img;
+                                if (!imageOf.TryGetValue(kv.Key, out img)) img = "?";
+                                string detail = "pid " + kv.Key + " (" + img + ") — " + kv.Value;
+                                string tail = Hooks.HookLogTail(kv.Key);
+                                if (tail.Length > 0) detail += " | hook log: " + tail;
+                                Events.Add("wa_hook_failed", "warn", rt.Which, detail);
                             }
                         }
                         List<int> stale = new List<int>();
                         foreach (int pid in rt.HookFailCounts.Keys) if (!tree.Contains(pid)) stale.Add(pid);
-                        foreach (int pid in stale) rt.HookFailCounts.Remove(pid);
+                        foreach (int pid in stale) { rt.HookFailCounts.Remove(pid); rt.HookFailReported.Remove(pid); }
                     }
                 }
 
@@ -894,6 +1019,13 @@ namespace Jusur
                 : "متوقف" + (Engine.LastError.Length > 0 ? " — " + Engine.LastError : "");
             v.OutgoingText = Engine.OutgoingIp != null && !Engine.OutgoingIp.Equals(IPAddress.Any)
                 ? Engine.OutgoingIp.ToString() : "غير مربوط بعد";
+            if (net.DnsServers.Count == 0) v.DnsText = "لا خوادم معروفة";
+            else
+            {
+                List<string> dns = new List<string>();
+                foreach (IPAddress a in net.DnsServers) dns.Add(a.ToString());
+                v.DnsText = string.Join("، ", dns.ToArray()) + (net.DnsFromGateway ? " (من البوابة)" : "");
+            }
             bool anyRunning;
             lock (_lock) { anyRunning = _beta.LaunchedByJusur || _normal.LaunchedByJusur; }
             v.GuardText = anyRunning ? "يعمل — يراقب الشجرة ويحقن ويكشف التسرب" : "يعمل — لا تطبيقات قيد التشغيل";
@@ -905,6 +1037,8 @@ namespace Jusur
             v.TodayBytes = Engine.TodayBytes;
             v.ActiveConnections = Engine.ActiveConnections;
             v.Summary = Events.GetTodaySummary();
+            try { v.Chrome = Chrome.GetView(Config.ChromeProfileDir); }
+            catch { v.Chrome = new ChromeView { StateText = "—" }; }
             return v;
         }
 

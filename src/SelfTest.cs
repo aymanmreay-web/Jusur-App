@@ -55,6 +55,12 @@ namespace Jusur
                 TestEngine(root);
                 TestHookDllFiles();
                 TestUpdater(root);
+                TestForest();
+                TestBindRetry();
+                TestPortsFree();
+                TestHookAclPlan();
+                TestDetectionEvents(root);
+                TestChrome();
                 TestSourceScan();
             }
             catch (Exception ex)
@@ -86,10 +92,12 @@ namespace Jusur
             c.SocksPort = 11080;
             c.HttpPort = 11081;
             c.ExpectedCountry = "sy";
+            c.ChromeProfileDir = "Profile 4";
             c.TunnelCheckIntervalSec = 5;      // clamps to 30
             c.Save();
             JusurConfig back = JusurConfig.Load(dir);
             Check("config.roundtrip", back.SocksPort == 11080 && back.HttpPort == 11081);
+            Check("config.chrome-profile-roundtrip", back.ChromeProfileDir == "Profile 4", back.ChromeProfileDir);
             Check("config.country-normalized", back.ExpectedCountry == "SY");
             Check("config.interval-clamped", back.TunnelCheckIntervalSec == 30);
 
@@ -730,6 +738,172 @@ namespace Jusur
                 System.Text.Encoding.ASCII.GetBytes(Convert.ToBase64String(new byte[] { 1, 2, 3 })), "base64", hash) == null);
             Check("update.decode-wrong-hash", Updater.DecodePayload(payload, "base64",
                 Updater.Sha256Hex(new byte[] { 7 })) == null);
+        }
+
+        private static void TestForest()
+        {
+            // The WebView2-tie matcher: a real EBWebView command line
+            // carries the package family name inside --user-data-dir.
+            const string fam = "5319275A.51895FA4EA97F_cv1g1gvanyjgm";
+            string wv = "\"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\msedgewebview2.exe\" "
+                + "--embedded-browser-webview=1 --webview-exe-name=WhatsApp.Root.exe "
+                + "--user-data-dir=\"C:\\Users\\x\\AppData\\Local\\Packages\\" + fam + "\\LocalState\\EBWebView\"";
+            Check("forest.cmdline-tie", ProcessTree.CommandLineMentions(wv, fam));
+            Check("forest.cmdline-other-app", !ProcessTree.CommandLineMentions(wv, "5319275A.WhatsAppDesktop_cv1g1gvanyjgm"));
+            Check("forest.cmdline-null", !ProcessTree.CommandLineMentions(null, fam) && !ProcessTree.CommandLineMentions(wv, ""));
+
+            // Forest composition with synthetic providers: root tree +
+            // install-folder process + command-line-tied WebView2 whose
+            // parent is NOT in the tree (the reparented-orphan case);
+            // an unrelated WebView2 must stay out.
+            WaPackage pkg = new WaPackage();
+            pkg.FamilyName = fam;
+            pkg.InstallLocation = "C:\\Program Files\\WindowsApps\\PKG";
+            List<ProcInfo> snap = new List<ProcInfo>();
+            snap.Add(new ProcInfo { Pid = 100, ParentPid = 4, ExeName = "WhatsApp.Root.exe" });
+            snap.Add(new ProcInfo { Pid = 101, ParentPid = 100, ExeName = "WhatsApp.exe" });
+            snap.Add(new ProcInfo { Pid = 102, ParentPid = 999, ExeName = "msedgewebview2.exe" });  // orphan, tied by cmdline
+            snap.Add(new ProcInfo { Pid = 103, ParentPid = 999, ExeName = "msedgewebview2.exe" });  // other app's WebView2
+            snap.Add(new ProcInfo { Pid = 104, ParentPid = 999, ExeName = "helper.exe" });          // runs from the pkg folder
+            Dictionary<int, string> paths = new Dictionary<int, string>();
+            paths[104] = "C:\\Program Files\\WindowsApps\\PKG\\helper.exe";
+            Dictionary<int, string> cmds = new Dictionary<int, string>();
+            cmds[102] = wv;
+            cmds[103] = "--user-data-dir=\"C:\\Users\\x\\AppData\\Local\\Packages\\Other.App\\EBWebView\"";
+            HashSet<int> forest = ProcessTree.ForestOf(pkg, snap, 100,
+                delegate (ProcInfo p) { string s; return paths.TryGetValue(p.Pid, out s) ? s : null; },
+                delegate (int pid) { string s; return cmds.TryGetValue(pid, out s) ? s : null; });
+            Check("forest.set", forest.Contains(100) && forest.Contains(101) && forest.Contains(102) && forest.Contains(104)
+                && !forest.Contains(103) && forest.Count == 4,
+                "count=" + forest.Count);
+        }
+
+        private static void TestBindRetry()
+        {
+            // (i) A held port released mid-wait → the retry succeeds.
+            TcpListener holder = new TcpListener(IPAddress.Loopback, 0);
+            holder.Start();
+            int port = ((IPEndPoint)holder.LocalEndpoint).Port;
+            Thread releaser = new Thread(delegate ()
+            {
+                Thread.Sleep(1200);
+                try { holder.Stop(); } catch { }
+            }) { IsBackground = true };
+            releaser.Start();
+            bool okReleased = ProxyEngine.RunBindWithRetry(delegate (out bool retryable)
+            {
+                TcpListener l = new TcpListener(IPAddress.Loopback, port);
+                try { l.Start(); l.Stop(); retryable = false; return true; }
+                catch (SocketException ex) { retryable = ex.SocketErrorCode == SocketError.AddressAlreadyInUse; return false; }
+            }, 6000, 200);
+            Check("bindretry.released-mid-wait", okReleased);
+
+            // (ii) Never released → false after the timeout.
+            TcpListener holder2 = new TcpListener(IPAddress.Loopback, 0);
+            holder2.Start();
+            int port2 = ((IPEndPoint)holder2.LocalEndpoint).Port;
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+            bool okNever = ProxyEngine.RunBindWithRetry(delegate (out bool retryable)
+            {
+                TcpListener l = new TcpListener(IPAddress.Loopback, port2);
+                try { l.Start(); l.Stop(); retryable = false; return true; }
+                catch (SocketException ex) { retryable = ex.SocketErrorCode == SocketError.AddressAlreadyInUse; return false; }
+            }, 700, 150);
+            sw.Stop();
+            try { holder2.Stop(); } catch { }
+            Check("bindretry.never-released", !okNever && sw.ElapsedMilliseconds >= 600,
+                "ok=" + okNever + " elapsed=" + sw.ElapsedMilliseconds);
+
+            // (iii) A non-retryable failure stops at once.
+            int attempts = 0;
+            bool okFatal = ProxyEngine.RunBindWithRetry(delegate (out bool retryable)
+            {
+                attempts++;
+                retryable = false;
+                return false;
+            }, 5000, 100);
+            Check("bindretry.non-retryable-immediate", !okFatal && attempts == 1, "attempts=" + attempts);
+        }
+
+        private static void TestPortsFree()
+        {
+            TcpListener holder = new TcpListener(IPAddress.Loopback, 0);
+            holder.Start();
+            int port = ((IPEndPoint)holder.LocalEndpoint).Port;
+            Check("portsfree.held-is-false", !Updater.WaitForPortsFree(new int[] { port }, 600));
+            try { holder.Stop(); } catch { }
+            Check("portsfree.released-is-true", Updater.WaitForPortsFree(new int[] { port }, 3000));
+            Check("portsfree.empty-is-true", Updater.WaitForPortsFree(new int[0], 100));
+        }
+
+        private static void TestHookAclPlan()
+        {
+            // The AppContainer grant plan: the SID string must be the
+            // ALL APPLICATION PACKAGES SID and must parse where the
+            // host supports SID parsing (mono may not — then SKIP).
+            Check("hookacl.sid-value", HookManager.AllApplicationPackagesSid == "S-1-15-2-1",
+                HookManager.AllApplicationPackagesSid);
+            try
+            {
+                System.Security.Principal.SecurityIdentifier sid =
+                    new System.Security.Principal.SecurityIdentifier(HookManager.AllApplicationPackagesSid);
+                Check("hookacl.sid-parses", sid.Value == "S-1-15-2-1", sid.Value);
+            }
+            catch { Console.WriteLine("SKIP hookacl.sid-parses (host cannot parse SIDs)"); }
+        }
+
+        private static void TestDetectionEvents(string root)
+        {
+            // Detection events must RENDER through their templates (a
+            // missing template falls back to the raw type string).
+            string dir = Path.Combine(root, "detection");
+            Directory.CreateDirectory(dir);
+            EventStore es = new EventStore(dir);
+            es.Add("wa_detected", "ok", "normal", "C:\\Program Files\\WindowsApps\\X — الإصدار 2.0");
+            es.Add("wa_not_detected", "warn", "beta", "لم يُعثر على الحزمة");
+            es.Add("wa_hook_injected", "ok", "beta", "pid 42");
+            List<JusurEvent> recent = es.Recent(10);
+            bool found = false, missing = false, injected = false;
+            foreach (JusurEvent e in recent)
+            {
+                if (e.Type == "wa_detected" && e.Message.IndexOf("مثبّتاً") >= 0) found = true;
+                if (e.Type == "wa_not_detected" && e.Message.IndexOf("غير مثبّت") >= 0) missing = true;
+                if (e.Type == "wa_hook_injected" && e.Message.IndexOf("حُقن") >= 0) injected = true;
+            }
+            Check("detection.templates-render", found && missing && injected,
+                "found=" + found + " missing=" + missing + " injected=" + injected);
+        }
+
+        private static void TestChrome()
+        {
+            // Local State parsing: the real profile.info_cache shape,
+            // including a "Profile 4" directory.
+            string json = "{\"profile\":{\"info_cache\":{"
+                + "\"Default\":{\"name\":\"الشخص 1\",\"avatar_icon\":\"x\"},"
+                + "\"Profile 1\":{\"name\":\"العمل\"},"
+                + "\"Profile 4\":{\"name\":\"Profile 4\"}"
+                + "}},\"browser\":{\"enabled_labs_experiments\":[]}}";
+            List<ChromeProfile> profiles = ChromeLauncher.ParseLocalState(json);
+            Check("chrome.parse-count", profiles.Count == 3, "count=" + profiles.Count);
+            bool has4 = false, hasDefault = false;
+            foreach (ChromeProfile p in profiles)
+            {
+                if (p.Dir == "Profile 4") has4 = true;
+                if (p.Dir == "Default" && p.Name == "الشخص 1") hasDefault = true;
+            }
+            Check("chrome.parse-profile4", has4);
+            Check("chrome.parse-default-name", hasDefault);
+            Check("chrome.parse-malformed", ChromeLauncher.ParseLocalState("{not json").Count == 0
+                && ChromeLauncher.ParseLocalState("").Count == 0
+                && ChromeLauncher.ParseLocalState("{\"profile\":{}}").Count == 0);
+            Check("chrome.build-args", ChromeLauncher.BuildArguments("Profile 4") == "--profile-directory=\"Profile 4\"",
+                ChromeLauncher.BuildArguments("Profile 4"));
+            Check("chrome.cmdline-quoted", ChromeLauncher.ProfileDirOfCommandLine(
+                "\"C:\\chrome.exe\" --profile-directory=\"Profile 4\" --no-first-run") == "Profile 4");
+            Check("chrome.cmdline-bare", ChromeLauncher.ProfileDirOfCommandLine(
+                "chrome.exe --profile-directory=Default") == "Default");
+            Check("chrome.cmdline-default", ChromeLauncher.ProfileDirOfCommandLine(
+                "\"C:\\chrome.exe\" --type=renderer") == "Default");
         }
 
         private static void TestSourceScan()

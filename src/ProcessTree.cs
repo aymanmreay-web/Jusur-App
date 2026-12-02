@@ -155,6 +155,109 @@ namespace Jusur
             return found;
         }
 
+        // The full command line of another process, or null when it
+        // cannot be read (non-Windows host, access denied, exited).
+        public static string GetCommandLine(int pid)
+        {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT) return null;
+            IntPtr h = NativeMethods.OpenProcess(
+                NativeMethods.PROCESS_QUERY_INFORMATION | NativeMethods.PROCESS_VM_READ,
+                false, (uint)pid);
+            if (h == IntPtr.Zero)
+                h = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+            if (h == IntPtr.Zero) return null;
+            try
+            {
+                int retLen;
+                NativeMethods.NtQueryInformationProcess(h, NativeMethods.ProcessCommandLineInformation,
+                    IntPtr.Zero, 0, out retLen);
+                if (retLen <= 0) return null;
+                IntPtr buf = Marshal.AllocHGlobal(retLen + 64);
+                try
+                {
+                    int status = NativeMethods.NtQueryInformationProcess(h,
+                        NativeMethods.ProcessCommandLineInformation, buf, retLen + 64, out retLen);
+                    if (status != 0) return null;
+                    // UNICODE_STRING: Length(2) MaximumLength(2) pad(4) Buffer(8 on x64)
+                    ushort len = (ushort)Marshal.ReadInt16(buf);
+                    IntPtr strPtr = Marshal.ReadIntPtr(buf, IntPtr.Size == 8 ? 8 : 4);
+                    if (strPtr == IntPtr.Zero || len == 0) return null;
+                    return Marshal.PtrToStringUni(strPtr, len / 2);
+                }
+                finally { Marshal.FreeHGlobal(buf); }
+            }
+            catch { return null; }
+            finally { NativeMethods.CloseHandle(h); }
+        }
+
+        // Pure matcher (selftested): does this command line mention the
+        // token (case-insensitive)? Used to tie msedgewebview2.exe
+        // processes to an app through the package family name embedded
+        // in their --user-data-dir path.
+        public static bool CommandLineMentions(string commandLine, string token)
+        {
+            if (string.IsNullOrEmpty(commandLine) || string.IsNullOrEmpty(token)) return false;
+            return commandLine.IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        // The app's whole process forest: (a) every process running
+        // from the package's install folder, (b) the launched root's
+        // parent-chain descendants, (c) msedgewebview2.exe processes
+        // tied to the package by their command line — WebView2 children
+        // are spawned by broker/manager processes and get reparented
+        // when intermediates die, so the parent chain alone loses them
+        // (owner report 2026-12-02: a direct connection from a process
+        // the sweep had never attempted, and orphans outliving a cut).
+        public static HashSet<int> ForestOf(WaPackage pkg, List<ProcInfo> snapshot, int rootPid)
+        {
+            return ForestOf(pkg, snapshot, rootPid,
+                delegate (ProcInfo p) { return p.Path; },
+                delegate (int pid) { return GetCommandLine(pid); });
+        }
+
+        public static HashSet<int> ForestOf(WaPackage pkg, List<ProcInfo> snapshot, int rootPid,
+            Func<ProcInfo, string> pathOf, Func<int, string> commandLineOf)
+        {
+            HashSet<int> set = new HashSet<int>();
+            if (pkg == null || snapshot == null) return set;
+            foreach (ProcInfo p in snapshot)
+            {
+                string path = null;
+                try { path = pathOf(p); } catch { }
+                if (!string.IsNullOrEmpty(path) && !string.IsNullOrEmpty(pkg.InstallLocation)
+                    && path.StartsWith(pkg.InstallLocation, StringComparison.OrdinalIgnoreCase))
+                    set.Add(p.Pid);
+            }
+            if (rootPid > 0)
+                foreach (int pid in TreeOf(rootPid, snapshot)) set.Add(pid);
+            foreach (ProcInfo p in snapshot)
+            {
+                if (set.Contains(p.Pid)) continue;
+                if (!string.Equals(p.ExeName, "msedgewebview2.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                string cmd = null;
+                try { cmd = commandLineOf(p.Pid); } catch { }
+                if (CommandLineMentions(cmd, pkg.FamilyName)) set.Add(p.Pid);
+            }
+            return set;
+        }
+
+        // Kill an explicit pid set (a forest), root last when given.
+        public static void KillForest(IEnumerable<int> pids, int rootPid)
+        {
+            List<int> ordered = new List<int>();
+            foreach (int pid in pids) if (pid > 0 && pid != rootPid) ordered.Add(pid);
+            if (rootPid > 0) ordered.Add(rootPid);
+            foreach (int pid in ordered)
+            {
+                try
+                {
+                    System.Diagnostics.Process p = System.Diagnostics.Process.GetProcessById(pid);
+                    p.Kill();
+                }
+                catch { }
+            }
+        }
+
         public static void KillTree(int rootPid, List<ProcInfo> snapshot)
         {
             HashSet<int> tree = TreeOf(rootPid, snapshot);

@@ -56,6 +56,15 @@ namespace Jusur
                 using (SettingsForm settings = new SettingsForm(cfg, manager))
                     Render(settings, Path.Combine(folder, "settings.png"));
 
+                using (SafeExitForm safeExit = new SafeExitForm())
+                    Render(safeExit, Path.Combine(folder, "safeexit.png"));
+
+                UpdateManifest um = new UpdateManifest();
+                um.Version = "9.9.9";
+                um.Notes = "ملاحظات إصدار تجريبية لعرض نافذة التحديث في مصيدة اللقطات.";
+                using (UpdateForm update = new UpdateForm(um, cfg, manager, delegate (string s) { }))
+                    Render(update, Path.Combine(folder, "update.png"));
+
                 Console.WriteLine("SCREENSHOTS: written to " + folder);
                 return 0;
             }

@@ -6,7 +6,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 
 namespace Jusur
@@ -38,6 +40,85 @@ namespace Jusur
         public string DeployedDll64 { get { return Path.Combine(HookDir, "JusurHook64.dll"); } }
         public string DeployedDll32 { get { return Path.Combine(HookDir, "JusurHook32.dll"); } }
         public string CfgPath { get { return Path.Combine(HookDir, "hook.cfg"); } }
+        public string LogsDir { get { return Path.Combine(HookDir, "logs"); } }
+        public string LastAclError = "";
+
+        // ALL APPLICATION PACKAGES — the SID every AppContainer process
+        // (WhatsApp's WebView2 children) carries. Without an explicit
+        // grant for it, those processes cannot READ the deployed DLL or
+        // hook.cfg: the data-dir ACL names only SYSTEM, Administrators
+        // and the interactive Users group, and a low-box token's file
+        // access is decided by this SID and its capability SIDs, not by
+        // the Users group. The result on the owner's machine
+        // (2026-12-02): LoadLibraryW returned NULL inside the WebView2
+        // children and no marker ever appeared.
+        public const string AllApplicationPackagesSid = "S-1-15-2-1";
+
+        public string HookLogPath(int pid)
+        {
+            string inLogs = Path.Combine(LogsDir, "hook-" + pid + ".log");
+            if (File.Exists(inLogs)) return inLogs;
+            return Path.Combine(HookDir, "hook-" + pid + ".log");   // legacy spot (pre-1.0.6 DLLs)
+        }
+
+        // The last line the hook DLL itself wrote inside that process —
+        // the DLL-side half of the injection evidence (it records cfg /
+        // DPAPI / hook-install failures with their Win32 codes).
+        public string HookLogTail(int pid)
+        {
+            try
+            {
+                string path = HookLogPath(pid);
+                if (!File.Exists(path)) return "";
+                string text = AtomicFile.ReadAllTextShared(path);
+                if (string.IsNullOrEmpty(text)) return "";
+                string[] lines = text.Split(new char[] { '\n' });
+                for (int i = lines.Length - 1; i >= 0; i--)
+                {
+                    string line = lines[i].Trim();
+                    if (line.Length > 0) return line.Length > 300 ? line.Substring(0, 300) : line;
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        // Adds (never replaces) the AppContainer grants: read+execute
+        // on the hook folder (inherited by the DLLs and hook.cfg) and
+        // modify on the logs subfolder so an AppContainer process can
+        // create its per-process log there. The DLLs themselves stay
+        // read-only for package processes — Modify is confined to logs.
+        public bool ApplyHookAcls(out string error)
+        {
+            error = "";
+            try
+            {
+                SecurityIdentifier appPackages = new SecurityIdentifier(AllApplicationPackagesSid);
+                InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+                AddDirectoryRule(HookDir, new FileSystemAccessRule(appPackages,
+                    FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+                AddDirectoryRule(HookDir, new FileSystemAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+                    FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+                AddDirectoryRule(LogsDir, new FileSystemAccessRule(appPackages,
+                    FileSystemRights.Modify, inherit, PropagationFlags.None, AccessControlType.Allow));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private static void AddDirectoryRule(string dir, FileSystemAccessRule rule)
+        {
+            DirectoryInfo di = new DirectoryInfo(dir);
+            if (!di.Exists) di.Create();
+            DirectorySecurity sec = di.GetAccessControl();
+            sec.AddAccessRule(rule);
+            di.SetAccessControl(sec);
+        }
 
         public static string BuildHookCfg(JusurConfig cfg)
         {
@@ -73,9 +154,16 @@ namespace Jusur
             try
             {
                 Directory.CreateDirectory(HookDir);
+                Directory.CreateDirectory(LogsDir);
                 CopyIfDifferent(SourceDll64, DeployedDll64);
                 CopyIfDifferent(SourceDll32, DeployedDll32);
                 AtomicFile.WriteAllText(CfgPath, BuildHookCfg(_cfg));
+                // The AppContainer grants must land BEFORE any target
+                // process is asked to load the DLL (see the SID note
+                // above). A failure is reported, not fatal: full-trust
+                // processes inject fine without them.
+                string aclErr;
+                LastAclError = ApplyHookAcls(out aclErr) ? "" : aclErr;
                 string err;
                 if (!VerifyDll(DeployedDll64, out err)) { LastError = "JusurHook64.dll: " + err; Deployed = false; return false; }
                 if (!VerifyDll(DeployedDll32, out err)) { LastError = "JusurHook32.dll: " + err; Deployed = false; return false; }
@@ -149,28 +237,31 @@ namespace Jusur
             }
         }
 
-        // Inject every tree process that lacks the marker. 64-bit targets get
-        // JusurHook64.dll. A 32-bit target cannot be injected from this
-        // 64-bit process (LoadLibraryW address width differs) — reported
-        // honestly as a failure; children of hooked processes are covered by
-        // the DLL's own CreateProcess hook in their own bitness.
+        // Inject every forest process whose hook presence is not yet
+        // VERIFIED (marker visible or DLL found in its module list).
+        // 64-bit targets get JusurHook64.dll. A 32-bit target cannot be
+        // injected from this 64-bit process (LoadLibraryW address width
+        // differs) — reported honestly as a failure; children of hooked
+        // processes are covered by the DLL's own CreateProcess hook in
+        // their own bitness. Failure values carry the injector's stage
+        // + detail so the event log names the exact failing step.
         public HookSweepResult Sweep(IEnumerable<int> treePids)
         {
             HookSweepResult r = new HookSweepResult();
             foreach (int pid in treePids)
             {
                 if (pid <= 0) continue;
-                if (Injector.IsHooked(pid)) { r.HookedNow++; continue; }
+                if (Injector.VerifiedHooked(pid)) { r.HookedNow++; continue; }
                 bool known;
                 bool is64 = Injector.Is64BitTarget(pid, out known);
                 if (known && !is64)
                 {
-                    r.Failures[pid] = "32-bit target (cannot inject from the 64-bit app)";
+                    r.Failures[pid] = "bitness: 32-bit target (cannot inject from the 64-bit app)";
                     continue;
                 }
-                string err = Injector.Inject(pid, DeployedDll64);
-                if (err.Length == 0) { r.HookedNow++; r.NewlyHooked.Add(pid); }
-                else r.Failures[pid] = err;
+                InjectResult res = Injector.Inject(pid, DeployedDll64);
+                if (res.Ok) { r.HookedNow++; r.NewlyHooked.Add(pid); }
+                else r.Failures[pid] = res.ToString();
             }
             return r;
         }

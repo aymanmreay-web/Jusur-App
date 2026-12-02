@@ -39,8 +39,8 @@ namespace Jusur
             StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new Size(600, 640);
-            MinimumSize = new Size(560, 520);
+            ClientSize = new Size(640, 680);
+            MinimumSize = new Size(600, 560);
             Font = UiFonts.Get(10f, FontStyle.Regular);
             BuildLayout();
             LoadValues();
@@ -48,41 +48,56 @@ namespace Jusur
 
         private void BuildLayout()
         {
+            // Root: a scrolling fields area + a PINNED footer. In 1.0.5
+            // everything (buttons included) lived inside the single
+            // AutoScroll table, so «حفظ وتطبيق» sat half off the bottom
+            // edge of the dialog.
+            TableLayoutPanel root = new TableLayoutPanel();
+            root.Dock = DockStyle.Fill;
+            root.ColumnCount = 1;
+            root.RowCount = 2;
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));  // fields (scrolls)
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // footer (pinned)
+            Controls.Add(root);
+
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
             t.AutoScroll = true;   // overflow scrolls; it never overlaps
             t.ColumnCount = 2;
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 245));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 300));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             t.Padding = new Padding(14);
             int row = 0;
-            _socksPort = Num(t, row++, "منفذ SOCKS");
-            _httpPort = Num(t, row++, "منفذ HTTP CONNECT");
-            _country = Txt(t, row++, "البلد المتوقع للخروج");
-            _interval = Num(t, row++, "فاصل فحص النفق (ثانية)");
-            _grace = Num(t, row++, "مهلة التحقق قبل القطع (ثانية)");
-            _wifiName = Txt(t, row++, "اسم محوّل الواي فاي (فارغ = تلقائي)");
-            _proxyUser = Txt(t, row++, "مستخدم البروكسي");
-            _password = Txt(t, row++, "كلمة سر جديدة (فارغ = إبقاء)");
+            _socksPort = Num(t, row++, "منفذ SOCKS", "");
+            _httpPort = Num(t, row++, "منفذ HTTP CONNECT", "");
+            _country = Txt(t, row++, "البلد المتوقع للخروج", "");
+            _interval = Num(t, row++, "فاصل فحص النفق", "بالثواني");
+            _grace = Num(t, row++, "مهلة التحقق قبل القطع", "بالثواني — بعدها يُقطع التطبيق إن لم يثبت مروره عبر النفق");
+            _wifiName = Txt(t, row++, "اسم محوّل الواي فاي", "فارغ = اكتشاف تلقائي");
+            _proxyUser = Txt(t, row++, "مستخدم البروكسي", "");
+            _password = Txt(t, row++, "كلمة سر جديدة", "فارغ = إبقاء الحالية");
             _password.PasswordChar = '●';
             _allowPrivate = Chk(t, row++, "السماح بالوجهات الخاصة/المحلية");
             _cutUnverified = Chk(t, row++, "قطع التطبيق إن لم يثبت مروره عبر النفق");
             _lockEnabled = Chk(t, row++, "قفل جدار الحماية");
             _hookEnabled = Chk(t, row++, "محوّل جسور (الحقن)");
+            t.RowCount = row;
+            root.Controls.Add(t, 0, 0);
 
-            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            TableLayoutPanel footer = new TableLayoutPanel();
+            footer.Dock = DockStyle.Fill;
+            footer.ColumnCount = 1;
+            footer.RowCount = 2;
+            footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            footer.Padding = new Padding(14, 4, 14, 12);
             _feedback = new Label();
             _feedback.Text = "";
-            _feedback.AutoSize = true;         // wraps at the cap; row grows
-            _feedback.MaximumSize = new Size(560, 0);
-            _feedback.Dock = DockStyle.Fill;
+            UiFit.WrapLabel(_feedback, 600);   // wraps at the cap; row grows
             _feedback.ForeColor = UiColors.ErrFg;
-            _feedback.Padding = new Padding(0, 6, 0, 2);
-            t.Controls.Add(_feedback, 0, row);
-            t.SetColumnSpan(_feedback, 2);
-            row++;
+            _feedback.Padding = new Padding(0, 2, 0, 4);
+            footer.Controls.Add(_feedback, 0, 0);
 
-            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             FlowLayoutPanel buttons = new FlowLayoutPanel();
             buttons.FlowDirection = FlowDirection.RightToLeft;
             buttons.WrapContents = false;
@@ -97,49 +112,74 @@ namespace Jusur
             _saveButton.BackColor = UiColors.Green;
             _saveButton.ForeColor = Color.White;
             _saveButton.FlatStyle = FlatStyle.Flat;
+            _saveButton.Font = UiFonts.Get(10f, FontStyle.Bold);
             _saveButton.Click += delegate { OnSave(); };
+            UiFit.FitButton(_saveButton);
             buttons.Controls.Add(_saveButton);
             Button cancel = new Button();
             cancel.Text = "إلغاء";
             cancel.AutoSize = true;
             cancel.MinimumSize = new Size(90, 36);
             cancel.Margin = new Padding(0);
+            cancel.Font = UiFonts.Get(10f, FontStyle.Bold);
             cancel.Click += delegate { Close(); };
+            UiFit.FitButton(cancel);
             buttons.Controls.Add(cancel);
-            t.Controls.Add(buttons, 0, row);
-            t.SetColumnSpan(buttons, 2);
-            row++;
-            t.RowCount = row;
-            Controls.Add(t);
+            footer.Controls.Add(buttons, 0, 1);
+            root.Controls.Add(footer, 0, 1);
         }
 
         // A numeric field: Latin digits typed into a plain TextBox
         // (LTR content even inside the RTL form), validated on save.
-        private TextBox Num(TableLayoutPanel t, int row, string caption)
+        private TextBox Num(TableLayoutPanel t, int row, string caption, string hint)
         {
-            TextBox tb = Field(t, row, caption);
+            TextBox tb = Field(t, row, caption, hint);
             tb.RightToLeft = RightToLeft.No;
             return tb;
         }
 
-        private TextBox Txt(TableLayoutPanel t, int row, string caption)
+        private TextBox Txt(TableLayoutPanel t, int row, string caption, string hint)
         {
-            return Field(t, row, caption);
+            return Field(t, row, caption, hint);
         }
 
-        private TextBox Field(TableLayoutPanel t, int row, string caption)
+        private TextBox Field(TableLayoutPanel t, int row, string caption, string hint)
         {
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            // The label cell is a mini table: the caption (bold-ish,
+            // never truncated) and, under it, the hint in a smaller
+            // muted line. In 1.0.5 the parenthetical hints were part of
+            // the caption in a 245px Dock=Fill column — the captions
+            // wrapped mid-parenthesis and clipped («(» dangling,
+            // «إبقاء» cut, «الحما» sheared).
+            TableLayoutPanel cell = new TableLayoutPanel();
+            cell.ColumnCount = 1;
+            cell.RowCount = string.IsNullOrEmpty(hint) ? 1 : 2;
+            cell.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            if (!string.IsNullOrEmpty(hint)) cell.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            cell.AutoSize = true;
+            cell.Dock = DockStyle.Fill;
+            cell.Margin = new Padding(0);
+            cell.Padding = new Padding(0, 4, 0, 4);
             Label l = new Label();
             l.Text = caption;
-            l.AutoSize = true;
             l.TextAlign = ContentAlignment.MiddleLeft;
-            l.Dock = DockStyle.Fill;
-            l.Padding = new Padding(0, 6, 0, 6);
-            t.Controls.Add(l, 0, row);
+            UiFit.WrapLabel(l, 290);
+            cell.Controls.Add(l, 0, 0);
+            if (!string.IsNullOrEmpty(hint))
+            {
+                Label h = new Label();
+                h.Text = hint;
+                h.Font = UiFonts.Get(8.5f, FontStyle.Regular);
+                h.ForeColor = UiColors.Muted;
+                h.TextAlign = ContentAlignment.MiddleLeft;
+                UiFit.WrapLabel(h, 290);
+                cell.Controls.Add(h, 0, 1);
+            }
+            t.Controls.Add(cell, 0, row);
             TextBox tb = new TextBox();
             tb.Dock = DockStyle.Fill;
-            tb.MinimumSize = new Size(170, 0);
+            tb.MinimumSize = new Size(190, 0);
             tb.Margin = new Padding(0, 4, 0, 4);
             t.Controls.Add(tb, 1, row);
             return tb;
@@ -151,8 +191,9 @@ namespace Jusur
             CheckBox cb = new CheckBox();
             cb.Text = caption;
             cb.AutoSize = true;                 // sizes to its (wrapped) text
-            cb.MaximumSize = new Size(560, 0);  // wraps instead of clipping
-            cb.Dock = DockStyle.Fill;
+            cb.MaximumSize = new Size(600, 0);  // wraps instead of clipping
+            cb.Dock = DockStyle.None;
+            cb.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
             cb.Padding = new Padding(0, 7, 0, 7);
             t.Controls.Add(cb, 0, row);
             t.SetColumnSpan(cb, 2);

@@ -67,6 +67,45 @@ namespace Jusur
         }
     }
 
+    // Layout helpers proven on the owner's real .NET Framework
+    // (defect round 2026-12-02): the two recipes every form now uses.
+    public static class UiFit
+    {
+        // Buttons: AutoSize alone under-measures Arabic display fonts
+        // (Tajawal/Cairo draw beyond the measured em box) — the header
+        // «تصغير» rendered as «تصح». Measure the text with the button's
+        // own font and guarantee the minimum size fits it, with air.
+        public static void FitButton(Button b)
+        {
+            try
+            {
+                Size t = TextRenderer.MeasureText(b.Text, b.Font);
+                int w = t.Width + b.Padding.Horizontal + 24;
+                int h = t.Height + b.Padding.Vertical + 10;
+                if (b.MinimumSize.Width < w || b.MinimumSize.Height < h)
+                    b.MinimumSize = new Size(
+                        Math.Max(b.MinimumSize.Width, w),
+                        Math.Max(b.MinimumSize.Height, h));
+            }
+            catch { }
+        }
+
+        // Wrapping labels inside TableLayoutPanel cells: AutoSize +
+        // Anchor Left|Right, NEVER Dock=Fill. A docked AutoSize label
+        // is measured at its single-line preferred width and then
+        // overflows or wraps at the wrong width on real .NET Framework
+        // (the settings labels and the wizard intro both died of this).
+        // Anchored to both sides, the label takes the cell's real width
+        // and wraps inside it; the AutoSize row grows with the text.
+        public static void WrapLabel(Label l, int maxWidth)
+        {
+            l.AutoSize = true;
+            l.Dock = DockStyle.None;
+            l.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
+            if (maxWidth > 0) l.MaximumSize = new Size(maxWidth, 0);
+        }
+    }
+
     // Safe-exit confirmation: stop apps + engine, with the option to also
     // remove Jusur's firewall rules.
     public sealed class SafeExitForm : Form
@@ -102,15 +141,15 @@ namespace Jusur
 
             Label msg = new Label();
             msg.Text = "سيوقف جسور واتساب بيتا وواتساب العادي ثم يوقف المحرك.\nتبقى قواعد القفل في جدار الحماية فعّالة ما لم تطلب إزالتها.";
-            msg.AutoSize = true;   // wraps at the cap width; the row grows
-            msg.MaximumSize = new Size(430, 0);
-            msg.Dock = DockStyle.Fill;
+            UiFit.WrapLabel(msg, 430);   // anchored wrap; the row grows
             root.Controls.Add(msg, 0, 0);
 
             _removeLocks = new CheckBox();
             _removeLocks.Text = "إزالة قواعد جسور من جدار الحماية أيضاً";
             _removeLocks.AutoSize = true;
-            _removeLocks.Dock = DockStyle.Fill;
+            _removeLocks.Dock = DockStyle.None;
+            _removeLocks.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
+            _removeLocks.MaximumSize = new Size(430, 0);
             _removeLocks.Padding = new Padding(0, 8, 0, 8);
             root.Controls.Add(_removeLocks, 0, 1);
 
@@ -128,7 +167,9 @@ namespace Jusur
             ok.BackColor = UiColors.Red;
             ok.ForeColor = Color.White;
             ok.FlatStyle = FlatStyle.Flat;
+            ok.Font = UiFonts.Get(10f, FontStyle.Bold);
             ok.Click += delegate { Confirmed = true; Close(); };
+            UiFit.FitButton(ok);
             buttons.Controls.Add(ok);
 
             Button cancel = new Button();
@@ -136,7 +177,9 @@ namespace Jusur
             cancel.AutoSize = true;
             cancel.MinimumSize = new Size(100, 34);
             cancel.Margin = new Padding(0);
+            cancel.Font = UiFonts.Get(10f, FontStyle.Bold);
             cancel.Click += delegate { Confirmed = false; Close(); };
+            UiFit.FitButton(cancel);
             buttons.Controls.Add(cancel);
             root.Controls.Add(buttons, 0, 2);
         }

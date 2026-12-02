@@ -76,6 +76,78 @@ namespace Jusur
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetExitCodeThread(IntPtr hThread, out uint lpExitCode);
+
+        public const uint STILL_ACTIVE = 259;
+        public const uint WAIT_TIMEOUT = 0x00000102;
+
+        // ---- Module enumeration (psapi): proves a DLL actually loaded
+        // inside a target process, independent of any named-object
+        // namespace the target may live in (AppContainer processes keep
+        // their named objects in an isolated per-container directory,
+        // so a marker event created there is invisible from outside).
+        public const uint LIST_MODULES_ALL = 0x03;
+
+        [DllImport("psapi.dll", SetLastError = true)]
+        public static extern bool EnumProcessModulesEx(IntPtr hProcess,
+            [Out] IntPtr[] lphModule, uint cb, out uint lpcbNeeded, uint dwFilter);
+
+        [DllImport("psapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern uint GetModuleFileNameExW(IntPtr hProcess, IntPtr hModule,
+            StringBuilder lpFilename, uint nSize);
+
+        // ---- Command line of another process (NtQueryInformationProcess,
+        // ProcessCommandLineInformation = 60, Windows 10+). Used to tie
+        // msedgewebview2.exe processes to the app that owns them via the
+        // --user-data-dir in their command line (the package family name
+        // is part of that path), even when the parent chain is broken.
+        public const int ProcessCommandLineInformation = 60;
+
+        [DllImport("ntdll.dll")]
+        public static extern int NtQueryInformationProcess(IntPtr hProcess, int infoClass,
+            IntPtr info, int infoLength, out int returnLength);
+
+        // ---- Suspended process creation (Chrome launcher) ----
+        public const uint CREATE_SUSPENDED = 0x00000004;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct STARTUPINFO
+        {
+            public int cb;
+            public string lpReserved;
+            public string lpDesktop;
+            public string lpTitle;
+            public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars;
+            public int dwFillAttribute;
+            public int dwFlags;
+            public short wShowWindow;
+            public short cbReserved2;
+            public IntPtr lpReserved2;
+            public IntPtr hStdInput, hStdOutput, hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct PROCESS_INFORMATION
+        {
+            public IntPtr hProcess;
+            public IntPtr hThread;
+            public int dwProcessId;
+            public int dwThreadId;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool CreateProcessW(string lpApplicationName, string lpCommandLine,
+            IntPtr lpProcessAttributes, IntPtr lpThreadAttributes, bool bInheritHandles,
+            uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory,
+            ref STARTUPINFO lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern uint ResumeThread(IntPtr hThread);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern IntPtr GetModuleHandleW(string lpModuleName);
 

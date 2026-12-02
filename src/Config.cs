@@ -26,6 +26,7 @@ namespace Jusur
         public bool HookEnabled = true;
         public string WifiAdapterName = "";          // "" = auto-detect
         public bool FirstRunCompleted = false;
+        public string ChromeProfileDir = "";         // Chrome launcher: chosen profile directory ("" = none chosen)
 
         // Runtime-only:
         public string DataDir;
@@ -75,6 +76,7 @@ namespace Jusur
                 c.HookEnabled = Json.GetBool(d, "hookEnabled", c.HookEnabled);
                 c.WifiAdapterName = Json.GetString(d, "wifiAdapterName", "");
                 c.FirstRunCompleted = Json.GetBool(d, "firstRunCompleted", false);
+                c.ChromeProfileDir = Json.GetString(d, "chromeProfileDir", "");
                 c.Validate();
                 return c;
             }
@@ -130,7 +132,8 @@ namespace Jusur
             sb.Append("  \"lockEnabled\": ").Append(LockEnabled ? "true" : "false").Append(",\r\n");
             sb.Append("  \"hookEnabled\": ").Append(HookEnabled ? "true" : "false").Append(",\r\n");
             sb.Append("  \"wifiAdapterName\": ").Append(Json.Q(WifiAdapterName)).Append(",\r\n");
-            sb.Append("  \"firstRunCompleted\": ").Append(FirstRunCompleted ? "true" : "false").Append("\r\n");
+            sb.Append("  \"firstRunCompleted\": ").Append(FirstRunCompleted ? "true" : "false").Append(",\r\n");
+            sb.Append("  \"chromeProfileDir\": ").Append(Json.Q(ChromeProfileDir)).Append("\r\n");
             sb.Append("}\r\n");
             return sb.ToString();
         }

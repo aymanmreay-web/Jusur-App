@@ -46,7 +46,7 @@ namespace Jusur
             StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new Size(660, 560);
+            ClientSize = new Size(680, 640);
             MinimumSize = new Size(660, 560);
             Font = UiFonts.Get(10f, FontStyle.Regular);
             BuildLayout();
@@ -68,25 +68,33 @@ namespace Jusur
 
             Label intro = new Label();
             intro.Text = "يتحقق المعالج من كل طبقة فعلياً قبل اعتمادها. لن يُعلَّم أي بند بنجاح ما لم ينجح فحصه الحقيقي.";
-            intro.AutoSize = true;   // wraps at the cap width; the row grows
-            intro.MaximumSize = new Size(620, 0);
-            intro.Dock = DockStyle.Fill;
+            // Anchored wrap (UiFit recipe): the old AutoSize + Dock=Fill
+            // + MaximumSize measured the label at its single-line
+            // preferred width (~1050px) and it overflowed the dialog's
+            // left edge unwrapped on the owner's machine.
+            UiFit.WrapLabel(intro, 640);
             root.Controls.Add(intro, 0, 0);
 
             // The steps are a table grid, NOT a ListView: fixed ListView
             // columns overflowed off the dialog's edge on the owner's
-            // machine. Here the name column sizes to the widest step
-            // name, the detail label wraps inside the remaining width,
-            // and every row grows with its text — no columns to push
-            // out, no horizontal scrolling, at any display scaling.
+            // machine. The grid sits in a scrolling panel, docked to
+            // the top at its preferred height — in 1.0.5 it filled a
+            // fixed-height row and rows 5–8 were clipped with no way to
+            // reach them. Name and detail share the width 40/60 so the
+            // detail no longer starves and wraps mid-word («المسؤ/ول»).
+            Panel stepsHost = new Panel();
+            stepsHost.Dock = DockStyle.Fill;
+            stepsHost.AutoScroll = true;
+            stepsHost.Margin = new Padding(0);
             TableLayoutPanel steps = new TableLayoutPanel();
-            steps.Dock = DockStyle.Fill;
+            steps.Dock = DockStyle.Top;
+            steps.AutoSize = true;
             steps.ColumnCount = 3;
             steps.RowCount = StepNames.Length;
             steps.CellBorderStyle = TableLayoutPanelCellBorderStyle.Single;
             steps.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 40));
-            steps.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            steps.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            steps.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
+            steps.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
             _stepGlyphs = new Label[StepNames.Length];
             _stepDetails = new Label[StepNames.Length];
             for (int i = 0; i < StepNames.Length; i++)
@@ -102,29 +110,26 @@ namespace Jusur
                 steps.Controls.Add(glyph, 0, i);
                 Label name = new Label();
                 name.Text = StepNames[i];
-                name.AutoSize = true;
-                name.Dock = DockStyle.Fill;
                 name.TextAlign = ContentAlignment.MiddleLeft;
                 name.Font = UiFonts.Get(10f, FontStyle.Bold);
                 name.Padding = new Padding(4, 5, 4, 5);
+                UiFit.WrapLabel(name, 0);
                 steps.Controls.Add(name, 1, i);
                 Label detail = new Label();
                 detail.Text = "";
-                detail.AutoSize = true;   // wraps to the cell width; row grows
-                detail.Dock = DockStyle.Fill;
                 detail.TextAlign = ContentAlignment.MiddleLeft;
                 detail.Padding = new Padding(4, 5, 4, 5);
+                UiFit.WrapLabel(detail, 0);   // wraps at word boundaries; row grows
                 steps.Controls.Add(detail, 2, i);
                 _stepGlyphs[i] = glyph;
                 _stepDetails[i] = detail;
             }
-            root.Controls.Add(steps, 0, 1);
+            stepsHost.Controls.Add(steps);
+            root.Controls.Add(stepsHost, 0, 1);
 
             Label pwLabel = new Label();
             pwLabel.Text = "كلمة سر البروكسي (اتركها فارغة لتُولَّد تلقائياً وتُعرض هنا):";
-            pwLabel.AutoSize = true;
-            pwLabel.MaximumSize = new Size(620, 0);
-            pwLabel.Dock = DockStyle.Fill;
+            UiFit.WrapLabel(pwLabel, 640);
             pwLabel.Padding = new Padding(0, 8, 0, 4);
             root.Controls.Add(pwLabel, 0, 2);
 
@@ -147,7 +152,9 @@ namespace Jusur
             gen.AutoSize = true;
             gen.MinimumSize = new Size(84, 30);
             gen.Margin = new Padding(0);
+            gen.Font = UiFonts.Get(10f, FontStyle.Regular);
             gen.Click += delegate { _password.Text = GeneratePassword(); };
+            UiFit.FitButton(gen);
             pwRow.Controls.Add(gen, 1, 0);
             root.Controls.Add(pwRow, 0, 3);
 
@@ -167,6 +174,7 @@ namespace Jusur
             _runButton.ForeColor = Color.White;
             _runButton.FlatStyle = FlatStyle.Flat;
             _runButton.Click += delegate { RunChecks(); };
+            UiFit.FitButton(_runButton);
             buttons.Controls.Add(_runButton);
 
             _finishButton = new Button();
@@ -179,6 +187,7 @@ namespace Jusur
             _finishButton.FlatStyle = FlatStyle.Flat;
             _finishButton.Enabled = false;
             _finishButton.Click += delegate { Finish(); };
+            UiFit.FitButton(_finishButton);
             buttons.Controls.Add(_finishButton);
 
             Button close = new Button();
@@ -186,7 +195,9 @@ namespace Jusur
             close.AutoSize = true;
             close.MinimumSize = new Size(100, 40);
             close.Margin = new Padding(0);
+            close.Font = UiFonts.Get(10f, FontStyle.Bold);
             close.Click += delegate { Close(); };
+            UiFit.FitButton(close);
             buttons.Controls.Add(close);
             root.Controls.Add(buttons, 0, 4);
         }

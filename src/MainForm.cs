@@ -33,6 +33,13 @@ namespace Jusur
         private readonly Dictionary<string, Label> _rows = new Dictionary<string, Label>();
         private Label _betaState, _normalState, _hookState, _engineState;
         private Button _btnLaunchBeta, _btnStopBeta, _btnLaunchNormal, _btnStopNormal;
+        private ComboBox _chromeProfiles;
+        private Button _btnChromeLaunch, _btnChromeStop;
+        private Label _chromeState;
+        private System.Collections.Generic.List<string> _chromeDirs = new System.Collections.Generic.List<string>();
+        private string _chromeSetStamp = null;
+        private bool _chromePopulating;
+        private bool _chromeBusy;
         private Label _tileLeaks, _tileCuts, _tileNet, _tileRun;
         private Label _netName, _netWifi, _netGateway, _netTunnelExit, _netDirectExit;
         private DataGridView _grid;
@@ -54,7 +61,7 @@ namespace Jusur
             AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(1160, 800);
-            MinimumSize = new Size(1000, 680);
+            MinimumSize = new Size(1000, 720);
             BackColor = Color.FromArgb(240, 243, 246);   // sections sit on it as white cards
             Font = UiFonts.Get(10f, FontStyle.Regular);
             try { Icon = new Icon(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "assets", "icons", "jusur-app.ico")); }
@@ -133,7 +140,7 @@ namespace Jusur
             TableLayoutPanel root = new TableLayoutPanel();
             root.Dock = DockStyle.Fill;
             root.ColumnCount = 1;
-            root.RowCount = 7;
+            root.RowCount = 8;
             // Every content row sizes to its content; only the events grid
             // absorbs leftover space. Nothing has a fixed height, so scaled
             // fonts grow their rows instead of overflowing them.
@@ -142,6 +149,7 @@ namespace Jusur
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));   // pipeline
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));   // middle
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));   // summary + network
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));   // chrome
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); // events
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));   // footer
             Controls.Add(root);
@@ -160,8 +168,135 @@ namespace Jusur
             root.Controls.Add(BuildPipeline(), 0, 2);
             root.Controls.Add(BuildMiddle(), 0, 3);
             root.Controls.Add(BuildSummaryAndNetwork(), 0, 4);
-            root.Controls.Add(BuildEvents(), 0, 5);
-            root.Controls.Add(BuildFooter(), 0, 6);
+            root.Controls.Add(BuildChromeCard(), 0, 5);
+            root.Controls.Add(BuildEvents(), 0, 6);
+            root.Controls.Add(BuildFooter(), 0, 7);
+        }
+
+        private Control BuildChromeCard()
+        {
+            TableLayoutPanel t = new TableLayoutPanel();
+            t.Dock = DockStyle.Fill;
+            t.ColumnCount = 3;
+            t.RowCount = 2;
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 92));
+            _chromeProfiles = new ComboBox();
+            _chromeProfiles.DropDownStyle = ComboBoxStyle.DropDownList;
+            _chromeProfiles.Dock = DockStyle.Fill;
+            _chromeProfiles.Margin = new Padding(3, 6, 3, 6);
+            _chromeProfiles.Font = UiFonts.Get(10f, FontStyle.Regular);
+            _chromeProfiles.SelectedIndexChanged += delegate { OnChromeProfileChosen(); };
+            t.Controls.Add(_chromeProfiles, 0, 0);
+            _btnChromeLaunch = new Button();
+            _btnChromeLaunch.Text = "تشغيل";
+            _btnChromeLaunch.Dock = DockStyle.Fill;
+            _btnChromeLaunch.MinimumSize = new Size(0, 38);
+            _btnChromeLaunch.Margin = new Padding(3, 6, 3, 6);
+            _btnChromeLaunch.BackColor = UiColors.Green;
+            _btnChromeLaunch.ForeColor = Color.White;
+            _btnChromeLaunch.FlatStyle = FlatStyle.Flat;
+            _btnChromeLaunch.FlatAppearance.BorderSize = 0;
+            _btnChromeLaunch.Font = UiFonts.Get(10f, FontStyle.Bold);
+            UiFit.FitButton(_btnChromeLaunch);
+            _btnChromeLaunch.Click += delegate { RunChromeLaunch(); };
+            t.Controls.Add(_btnChromeLaunch, 1, 0);
+            _btnChromeStop = new Button();
+            _btnChromeStop.Text = "إيقاف";
+            _btnChromeStop.Dock = DockStyle.Fill;
+            _btnChromeStop.MinimumSize = new Size(0, 38);
+            _btnChromeStop.Margin = new Padding(3, 6, 3, 6);
+            _btnChromeStop.FlatStyle = FlatStyle.Flat;
+            _btnChromeStop.Font = UiFonts.Get(10f, FontStyle.Bold);
+            UiFit.FitButton(_btnChromeStop);
+            _btnChromeStop.Click += delegate { RunChromeStop(); };
+            t.Controls.Add(_btnChromeStop, 2, 0);
+            _chromeState = new Label();
+            _chromeState.Text = "—";
+            _chromeState.Font = UiFonts.Get(9.5f, FontStyle.Regular);
+            _chromeState.ForeColor = UiColors.Muted;
+            _chromeState.TextAlign = ContentAlignment.MiddleLeft;
+            UiFit.WrapLabel(_chromeState, 0);
+            t.Controls.Add(_chromeState, 0, 1);
+            t.SetColumnSpan(_chromeState, 3);
+            return Section("متصفح كروم المحمي", t);
+        }
+
+        private void OnChromeProfileChosen()
+        {
+            if (_chromePopulating) return;
+            int i = _chromeProfiles.SelectedIndex;
+            if (i < 0 || i >= _chromeDirs.Count) return;
+            _manager.SetChromeProfile(_chromeDirs[i]);
+            RefreshView();
+        }
+
+        private void RunChromeLaunch()
+        {
+            if (_chromeBusy) return;
+            _chromeBusy = true;
+            _btnChromeLaunch.Enabled = false;
+            Thread t = new Thread(delegate ()
+            {
+                string err = "";
+                try { err = _manager.LaunchChrome(); }
+                catch (Exception ex) { err = ex.Message; }
+                BeginInvoke((Action)delegate
+                {
+                    _chromeBusy = false;
+                    if (!string.IsNullOrEmpty(err))
+                        MessageBox.Show(err, "جسور", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    RefreshView();
+                });
+            }) { IsBackground = true };
+            t.Start();
+        }
+
+        private void RunChromeStop()
+        {
+            Thread t = new Thread(delegate ()
+            {
+                try { _manager.StopChrome(); } catch { }
+                BeginInvoke((Action)delegate { RefreshView(); });
+            }) { IsBackground = true };
+            t.Start();
+        }
+
+        private void RefreshChrome(ChromeView cv)
+        {
+            if (cv == null) return;
+            string stamp = "";
+            foreach (ChromeProfile p in cv.Profiles) stamp += p.Dir + ";";
+            if (stamp != _chromeSetStamp)
+            {
+                _chromeSetStamp = stamp;
+                _chromePopulating = true;
+                _chromeProfiles.Items.Clear();
+                _chromeDirs = new System.Collections.Generic.List<string>();
+                foreach (ChromeProfile p in cv.Profiles)
+                {
+                    _chromeProfiles.Items.Add(p.Name);
+                    _chromeDirs.Add(p.Dir);
+                }
+                if (_chromeProfiles.Items.Count == 0)
+                    _chromeProfiles.Items.Add(cv.State == ChromeStateKind.NotInstalled ? "كروم غير موجود على هذا الجهاز" : "لا بروفايلات كروم");
+                _chromePopulating = false;
+            }
+            int sel = _chromeDirs.IndexOf(cv.SelectedDir);
+            if (sel >= 0 && _chromeProfiles.SelectedIndex != sel)
+            {
+                _chromePopulating = true;
+                _chromeProfiles.SelectedIndex = sel;
+                _chromePopulating = false;
+            }
+            _chromeProfiles.Enabled = _chromeDirs.Count > 0;
+            _chromeState.Text = cv.StateText;
+            _tips.SetToolTip(_chromeState, cv.StateText);
+            _btnChromeLaunch.Enabled = cv.CanLaunch && !_chromeBusy;
+            _btnChromeStop.Enabled = cv.CanStop;
         }
 
         private Control BuildFooter()
@@ -273,6 +408,7 @@ namespace Jusur
             b.ForeColor = Color.White;
             b.Font = UiFonts.Get(10.5f, FontStyle.Bold);
             b.Click += onClick;
+            UiFit.FitButton(b);   // «تصغير» rendered as «تصح» in 1.0.5
             return b;
         }
 
@@ -289,13 +425,36 @@ namespace Jusur
         // CellBorderStyle on the inner grids, never from Panels.
         private Control Section(string title, Control content)
         {
+            return SectionImpl(title, content, false);
+        }
+
+        // For the events section only: its root row is Percent (a
+        // definite height at arrange time), so a Percent content row is
+        // correct there — the grid absorbs the leftover space.
+        private Control SectionFill(string title, Control content)
+        {
+            return SectionImpl(title, content, true);
+        }
+
+        private Control SectionImpl(string title, Control content, bool fill)
+        {
             TableLayoutPanel s = new TableLayoutPanel();
             s.Dock = DockStyle.Fill;
             s.BackColor = Color.White;
             s.ColumnCount = 1;
             s.RowCount = 2;
             s.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // title
-            s.RowStyles.Add(new RowStyle(SizeType.Percent, 100));  // content
+            // The content row is AutoSize by default — THE fix for the
+            // 1.0.5 dashboard: on real .NET Framework a Percent row
+            // measures at ~nothing during preferred-size calculation,
+            // so every section under an AutoSize root row was capped at
+            // a fraction of its content and TableLayoutPanel clipped
+            // the overflow (tiles cut, apps card reduced to two bare
+            // color rectangles, instant state showing one row of
+            // eight). Mono measures Percent rows by content, which is
+            // why sandbox renders never showed it.
+            s.RowStyles.Add(fill ? new RowStyle(SizeType.Percent, 100)
+                                 : new RowStyle(SizeType.AutoSize));
             s.Margin = new Padding(4);
             s.Padding = new Padding(10, 6, 10, 8);
             Label h = new Label();
@@ -318,7 +477,7 @@ namespace Jusur
             t.ColumnCount = 5;
             t.RowCount = 1;
             t.CellBorderStyle = TableLayoutPanelCellBorderStyle.Single;
-            t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             for (int i = 0; i < 5; i++) t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20));
             string[] keys = { "net", "engine", "tunnel", "lock", "hook" };
             string[] titles = { "١ الشبكة", "٢ محرك جسور", "٣ النفق", "٤ جدار الحماية", "٥ محوّل جسور" };
@@ -356,8 +515,7 @@ namespace Jusur
                 state.Text = "—";
                 state.Font = UiFonts.Get(9.5f, FontStyle.Regular);
                 state.ForeColor = UiColors.Muted;
-                state.AutoSize = true;   // wraps; the row grows with the text
-                state.Dock = DockStyle.Fill;
+                UiFit.WrapLabel(state, 0);   // wraps; the row grows with the text
                 state.Margin = new Padding(0);
                 inner.Controls.Add(state, 0, 1);
                 _stepDots[keys[i]] = dot;
@@ -373,7 +531,7 @@ namespace Jusur
             t.Dock = DockStyle.Fill;
             t.ColumnCount = 2;
             t.RowCount = 1;
-            t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 54));
             t.Controls.Add(BuildAppsCard(), 0, 0);
@@ -402,42 +560,52 @@ namespace Jusur
             t.ColumnCount = 4;
             t.RowCount = 1;
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 84));
+            // Name sizes to its text; the state takes what remains and
+            // WRAPS (full text also in a tooltip); the buttons sit in
+            // absolute columns fitted to their text. In 1.0.5 the two
+            // Percent label columns + the capped section left only the
+            // buttons visible — two bare color rectangles, no text.
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 92));
             Label nm = new Label();
             nm.Text = name;
             nm.Font = UiFonts.Get(11f, FontStyle.Bold);
             nm.TextAlign = ContentAlignment.MiddleLeft;
-            nm.AutoEllipsis = true;
-            nm.Dock = DockStyle.Fill;
+            nm.AutoSize = true;
+            nm.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            nm.Padding = new Padding(0, 0, 6, 0);
             t.Controls.Add(nm, 0, 0);
             state = new Label();
             state.Text = "—";
             state.Font = UiFonts.Get(9.5f, FontStyle.Regular);
             state.ForeColor = UiColors.Muted;
             state.TextAlign = ContentAlignment.MiddleLeft;
-            state.AutoEllipsis = true;
-            state.Dock = DockStyle.Fill;
+            UiFit.WrapLabel(state, 300);
             t.Controls.Add(state, 1, 0);
             launch = new Button();
             launch.Text = "تشغيل";
             launch.Dock = DockStyle.Fill;
-            launch.MinimumSize = new Size(0, 34);
+            launch.MinimumSize = new Size(0, 38);
             launch.Margin = new Padding(3, 6, 3, 6);
             launch.BackColor = UiColors.Green;
             launch.ForeColor = Color.White;
             launch.FlatStyle = FlatStyle.Flat;
+            launch.FlatAppearance.BorderSize = 0;
+            launch.Font = UiFonts.Get(10f, FontStyle.Bold);
+            UiFit.FitButton(launch);
             string w = which;
             launch.Click += delegate { RunLaunch(w); };
             t.Controls.Add(launch, 2, 0);
             stop = new Button();
             stop.Text = "إيقاف";
             stop.Dock = DockStyle.Fill;
-            stop.MinimumSize = new Size(0, 34);
+            stop.MinimumSize = new Size(0, 38);
             stop.Margin = new Padding(3, 6, 3, 6);
             stop.FlatStyle = FlatStyle.Flat;
+            stop.Font = UiFonts.Get(10f, FontStyle.Bold);
+            UiFit.FitButton(stop);
             stop.Click += delegate { RunStop(w); };
             t.Controls.Add(stop, 3, 0);
             return t;
@@ -450,22 +618,22 @@ namespace Jusur
             t.ColumnCount = 2;
             t.RowCount = 1;
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 70));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             Label nm = new Label();
             nm.Text = name;
             nm.Font = UiFonts.Get(11f, FontStyle.Bold);
             nm.TextAlign = ContentAlignment.MiddleLeft;
-            nm.AutoEllipsis = true;
-            nm.Dock = DockStyle.Fill;
+            nm.AutoSize = true;
+            nm.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            nm.Padding = new Padding(0, 0, 6, 0);
             t.Controls.Add(nm, 0, 0);
             state = new Label();
             state.Text = "—";
             state.Font = UiFonts.Get(9.5f, FontStyle.Regular);
             state.ForeColor = UiColors.Muted;
             state.TextAlign = ContentAlignment.MiddleLeft;
-            state.AutoEllipsis = true;
-            state.Dock = DockStyle.Fill;
+            UiFit.WrapLabel(state, 0);
             t.Controls.Add(state, 1, 0);
             return t;
         }
@@ -482,10 +650,11 @@ namespace Jusur
                 { "wifi", "الواي فاي" },
                 { "engine", "محرك البروكسي" },
                 { "outgoing", "ربط الخروج الحالي" },
+                { "dns", "خوادم DNS" },
                 { "guard", "الحارس" },
                 { "beta", "واتساب بيتا" },
                 { "normal", "واتساب العادي" },
-                { "tunnel", "آخر تحقق من النفق" },
+                { "tunnel", "الخروج عبر النفق" },
                 { "conns", "الاتصالات عبر البروكسي اليوم" }
             };
             t.RowCount = rows.GetLength(0);
@@ -498,16 +667,14 @@ namespace Jusur
                 k.Text = rows[i, 1];
                 k.Font = UiFonts.Get(9.5f, FontStyle.Bold);
                 k.TextAlign = ContentAlignment.MiddleLeft;
-                k.AutoSize = true;
-                k.Dock = DockStyle.Fill;
+                UiFit.WrapLabel(k, 0);
                 k.Padding = new Padding(0, 2, 0, 2);
                 t.Controls.Add(k, 0, i);
                 Label v = new Label();
                 v.Text = "—";
                 v.Font = UiFonts.Get(9.5f, FontStyle.Regular);
                 v.TextAlign = ContentAlignment.MiddleLeft;
-                v.AutoSize = true;   // wraps to the column width; row grows
-                v.Dock = DockStyle.Fill;
+                UiFit.WrapLabel(v, 0);   // wraps to the column width; row grows
                 v.Padding = new Padding(0, 2, 0, 2);
                 t.Controls.Add(v, 1, i);
                 _rows[rows[i, 0]] = v;
@@ -521,7 +688,7 @@ namespace Jusur
             t.Dock = DockStyle.Fill;
             t.ColumnCount = 2;
             t.RowCount = 1;
-            t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
 
@@ -530,7 +697,7 @@ namespace Jusur
             tiles.ColumnCount = 4;
             tiles.RowCount = 1;
             tiles.CellBorderStyle = TableLayoutPanelCellBorderStyle.Single;
-            tiles.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            tiles.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             for (int i = 0; i < 4; i++) tiles.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
             _tileLeaks = Tile(tiles, 0, "تسربات");
             _tileCuts = Tile(tiles, 1, "قطع حماية");
@@ -565,7 +732,7 @@ namespace Jusur
             inner.RowCount = 2;
             inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            inner.Padding = new Padding(6, 4, 6, 4);
+            inner.Padding = new Padding(8, 6, 8, 6);
             inner.Margin = new Padding(0);
             Label value = new Label();
             value.Text = "0";
@@ -574,6 +741,7 @@ namespace Jusur
             value.Dock = DockStyle.Fill;
             value.TextAlign = ContentAlignment.MiddleCenter;
             value.Margin = new Padding(0);
+            value.Padding = new Padding(0, 4, 0, 2);   // air above/below the big glyphs (clipped in 1.0.5)
             inner.Controls.Add(value, 0, 0);
             Label cap = new Label();
             cap.Text = caption;
@@ -583,6 +751,7 @@ namespace Jusur
             cap.Dock = DockStyle.Fill;
             cap.TextAlign = ContentAlignment.MiddleCenter;
             cap.Margin = new Padding(0);
+            cap.Padding = new Padding(0, 0, 0, 4);
             inner.Controls.Add(cap, 0, 1);
             parent.Controls.Add(inner, col, 0);
             return value;
@@ -595,16 +764,14 @@ namespace Jusur
             k.Text = caption;
             k.Font = UiFonts.Get(9.5f, FontStyle.Bold);
             k.TextAlign = ContentAlignment.MiddleLeft;
-            k.AutoSize = true;
-            k.Dock = DockStyle.Fill;
+            UiFit.WrapLabel(k, 0);
             k.Padding = new Padding(0, 2, 0, 2);
             t.Controls.Add(k, 0, row);
             Label v = new Label();
             v.Text = "—";
             v.Font = UiFonts.Get(9.5f, FontStyle.Regular);
             v.TextAlign = ContentAlignment.MiddleLeft;
-            v.AutoSize = true;   // wraps; the row grows
-            v.Dock = DockStyle.Fill;
+            UiFit.WrapLabel(v, 0);   // wraps; the row grows
             v.Padding = new Padding(0, 2, 0, 2);
             t.Controls.Add(v, 1, row);
             return v;
@@ -653,25 +820,31 @@ namespace Jusur
             csv.Text = "تصدير CSV";
             csv.AutoSize = true;
             csv.MinimumSize = new Size(0, 32);
+            csv.Font = UiFonts.Get(10f, FontStyle.Regular);
             csv.Click += delegate { OnExportCsv(); };
+            UiFit.FitButton(csv);
             buttons.Controls.Add(csv);
             Button html = new Button();
             html.Text = "عرض التقرير";
             html.AutoSize = true;
             html.MinimumSize = new Size(0, 32);
+            html.Font = UiFonts.Get(10f, FontStyle.Regular);
             html.Click += delegate { OnExportHtml(); };
+            UiFit.FitButton(html);
             buttons.Controls.Add(html);
             Button folder = new Button();
             folder.Text = "مجلد البيانات";
             folder.AutoSize = true;
             folder.MinimumSize = new Size(0, 32);
+            folder.Font = UiFonts.Get(10f, FontStyle.Regular);
             folder.Click += delegate
             {
                 try { Process.Start("explorer.exe", "\"" + _cfg.DataDir + "\""); } catch { }
             };
+            UiFit.FitButton(folder);
             buttons.Controls.Add(folder);
             t.Controls.Add(buttons, 0, 1);
-            return Section("الأحداث والاتصالات", t);
+            return SectionFill("الأحداث والاتصالات", t);
         }
 
         // ---------------- actions ----------------
@@ -850,11 +1023,15 @@ namespace Jusur
                 _btnStopNormal.Enabled = v.Normal.LaunchedByJusur || v.Normal.State == AppStateKind.OpenOutside || v.Normal.State == AppStateKind.BackgroundRemnant;
             }
 
+            // Chrome card
+            RefreshChrome(v.Chrome);
+
             // Instant state — full text rides in a tooltip as well as the
             // (wrapping) label, so nothing is ever lost to trimming.
             SetRow("wifi", v.WifiText);
             SetRow("engine", v.EngineText);
             SetRow("outgoing", v.OutgoingText);
+            SetRow("dns", v.DnsText);
             SetRow("guard", v.GuardText);
             SetRow("beta", v.Beta.StateText);
             SetRow("normal", v.Normal.StateText);

@@ -75,30 +75,68 @@ namespace Jusur
             return list;
         }
 
+        // One bind attempt: returns true when the listeners are up;
+        // retryableFailure is set when the failure is a transient
+        // address-in-use (the previous instance's listeners have not
+        // been released by the OS yet — the 1.0.3 update relaunch died
+        // on exactly this, 2026-12-02 03:21). Pure driver, selftested.
+        public delegate bool BindAttempt(out bool retryableFailure);
+
+        public static bool RunBindWithRetry(BindAttempt attempt, int timeoutMs, int stepMs)
+        {
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
+            {
+                bool retryable;
+                if (attempt(out retryable)) return true;
+                if (!retryable) return false;
+                if (sw.ElapsedMilliseconds >= timeoutMs) return false;
+                Thread.Sleep(stepMs);
+            }
+        }
+
         public bool Start()
         {
             lock (_lock)
             {
                 if (_running) return true;
-                try
+                // _running MUST be set before the accept threads start:
+                // they test it as their loop condition, and a thread that
+                // gets scheduled first would otherwise exit forever.
+                _running = true;
+                bool bound = RunBindWithRetry(delegate (out bool retryable)
                 {
-                    // _running MUST be set before the accept threads start:
-                    // they test it as their loop condition, and a thread that
-                    // gets scheduled first would otherwise exit forever.
-                    _running = true;
-                    StartListenersLocked();
-                    LastError = "";
-                    _statusThread = new Thread(StatusLoop) { IsBackground = true, Name = "JusurProxyStatus" };
-                    _statusThread.Start();
-                    return true;
-                }
-                catch (Exception ex)
+                    try
+                    {
+                        StartListenersLocked();
+                        retryable = false;
+                        return true;
+                    }
+                    catch (SocketException ex)
+                    {
+                        StopListenersLocked();
+                        LastError = ex.Message;
+                        retryable = ex.SocketErrorCode == SocketError.AddressAlreadyInUse;
+                        return false;
+                    }
+                    catch (Exception ex)
+                    {
+                        StopListenersLocked();
+                        LastError = ex.Message;
+                        retryable = false;
+                        return false;
+                    }
+                }, 10000, 400);
+                if (!bound)
                 {
-                    LastError = ex.Message;
                     _running = false;
                     StopListenersLocked();
                     return false;
                 }
+                LastError = "";
+                _statusThread = new Thread(StatusLoop) { IsBackground = true, Name = "JusurProxyStatus" };
+                _statusThread.Start();
+                return true;
             }
         }
 
