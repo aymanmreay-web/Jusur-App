@@ -239,7 +239,7 @@ namespace Jusur
                         // broken tunnel.
                         int lineEnd = head.IndexOf("\r\n");
                         string statusLine = lineEnd > 0 ? head.Substring(0, lineEnd) : head;
-                        string[] parts = statusLine.Split(' ');
+                        string[] parts = statusLine.Split(new char[] { ' ' });
                         int code;
                         if (parts.Length >= 2 && int.TryParse(parts[1], out code)) httpStatus = code;
                         int bodyStart = idx + 4;

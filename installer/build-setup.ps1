@@ -8,7 +8,7 @@
 #      JusurHook32.dll from the product's own C.
 #   3. Smoke-check both DLLs (PE header + JusurHookVersion export string).
 #   4. Run Jusur.exe --selftest; the build stops unless it fully passes.
-#   5. Package dist\Jusur-Setup-1.0.4.exe with Inno Setup and write its
+#   5. Package dist\Jusur-Setup-1.0.5.exe with Inno Setup and write its
 #      SHA256 next to it.
 #
 # Run from anywhere:  powershell -ExecutionPolicy Bypass -File installer\build-setup.ps1
@@ -336,11 +336,11 @@ New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 & $iscc (Join-Path $installerDir 'Jusur.iss')
 Assert-NativeOk 'ISCC'
 
-$setupPath = Join-Path $distDir 'Jusur-Setup-1.0.4.exe'
-if (-not (Test-Path $setupPath)) { Fail 'Jusur-Setup-1.0.4.exe was not produced' }
+$setupPath = Join-Path $distDir 'Jusur-Setup-1.0.5.exe'
+if (-not (Test-Path $setupPath)) { Fail 'Jusur-Setup-1.0.5.exe was not produced' }
 $setupHash = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash
 $hashFile = $setupPath + '.sha256.txt'
-Set-Content -Path $hashFile -Value "$setupHash  Jusur-Setup-1.0.4.exe" -Encoding ASCII
+Set-Content -Path $hashFile -Value "$setupHash  Jusur-Setup-1.0.5.exe" -Encoding ASCII
 
 Write-Host ''
 Write-Host 'BUILD SUCCEEDED'

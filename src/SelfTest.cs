@@ -55,6 +55,7 @@ namespace Jusur
                 TestEngine(root);
                 TestHookDllFiles();
                 TestUpdater(root);
+                TestSourceScan();
             }
             catch (Exception ex)
             {
@@ -366,7 +367,7 @@ namespace Jusur
                 ms.WriteByte(0); ms.WriteByte((byte)(answerIp != null ? 1 : 0));   // AN
                 ms.WriteByte(0); ms.WriteByte(0);
                 ms.WriteByte(0); ms.WriteByte(0);
-                foreach (string label in host.Split('.'))
+                foreach (string label in host.Split(new char[] { '.' }))
                 {
                     byte[] lb = Encoding.ASCII.GetBytes(label);
                     ms.WriteByte((byte)lb.Length);
@@ -729,6 +730,53 @@ namespace Jusur
                 System.Text.Encoding.ASCII.GetBytes(Convert.ToBase64String(new byte[] { 1, 2, 3 })), "base64", hash) == null);
             Check("update.decode-wrong-hash", Updater.DecodePayload(payload, "base64",
                 Updater.Sha256Hex(new byte[] { 7 })) == null);
+        }
+
+        private static void TestSourceScan()
+        {
+            // Guard for the mono-vs-Framework API trap behind 1.0.4's
+            // crash (MissingMethodException: String.Split(char, …) —
+            // present in mono's mscorlib, absent from .NET Framework
+            // 4.8, so it compiled and passed here yet killed every
+            // launch on the owner's PC). The net48 reference-assembly
+            // compile gate is the primary defence; this scan is the
+            // tripwire that travels with the selftest. Patterns are
+            // built by concatenation so this file — which names them —
+            // does not match itself.
+            string q = "'";
+            string[] patterns = new string[]
+            {
+                ".Split(" + q, ".Contains(" + q, ".StartsWith(" + q, ".EndsWith(" + q,
+                "Array" + ".Empty", "String" + ".Create", "Convert" + ".ToHexString",
+                "Enum" + ".Parse<", "Path" + ".GetRelativePath", "HashCode" + "."
+            };
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string srcDir = null;
+            foreach (string cand in new string[]
+            {
+                Path.Combine(baseDir, "src"),
+                Path.Combine(baseDir, "..", "src"),
+                Path.Combine(baseDir, "..", "..", "src")
+            })
+            {
+                if (File.Exists(Path.Combine(cand, "Packages.cs"))) { srcDir = cand; break; }
+            }
+            if (srcDir == null)
+            {
+                Console.WriteLine("SKIP source.fx48-scan (src tree not beside the exe)");
+                return;
+            }
+            List<string> hits = new List<string>();
+            foreach (string file in Directory.GetFiles(srcDir, "*.cs"))
+            {
+                string text = File.ReadAllText(file);
+                foreach (string p in patterns)
+                {
+                    if (text.IndexOf(p, StringComparison.Ordinal) >= 0)
+                        hits.Add(Path.GetFileName(file) + " -> " + p);
+                }
+            }
+            Check("source.fx48-scan", hits.Count == 0, string.Join("; ", hits.ToArray()));
         }
 
         private static void TestHookDllFiles()

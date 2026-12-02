@@ -189,7 +189,7 @@ namespace Jusur
                 ms.WriteByte(0x00); ms.WriteByte(0x00);          // ANCOUNT
                 ms.WriteByte(0x00); ms.WriteByte(0x00);          // NSCOUNT
                 ms.WriteByte(0x00); ms.WriteByte(0x00);          // ARCOUNT
-                foreach (string label in host.Split('.'))
+                foreach (string label in host.Split(new char[] { '.' }))
                 {
                     byte[] lb = Encoding.ASCII.GetBytes(label);
                     ms.WriteByte((byte)lb.Length);

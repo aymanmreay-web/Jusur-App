@@ -104,7 +104,7 @@ namespace Jusur
         // resources, so it must never outrank the app itself.
         public static int CandidateTier(string fullName)
         {
-            string[] parts = (fullName ?? "").Split('_');
+            string[] parts = (fullName ?? "").Split(new char[] { '_' });
             string arch = parts.Length > 2 ? parts[2] : "";
             string resource = parts.Length > 3 ? parts[3] : "";
             if (string.Equals(arch, "neutral", StringComparison.OrdinalIgnoreCase)
@@ -233,21 +233,21 @@ namespace Jusur
         // Family:    Name_PublisherHash
         public static string FamilyNameOf(string fullName)
         {
-            string[] parts = fullName.Split('_');
+            string[] parts = fullName.Split(new char[] { '_' });
             if (parts.Length < 2) return fullName;
             return parts[0] + "_" + parts[parts.Length - 1];
         }
 
         public static string VersionOf(string fullName)
         {
-            string[] parts = (fullName ?? "").Split('_');
+            string[] parts = (fullName ?? "").Split(new char[] { '_' });
             return parts.Length > 1 ? parts[1] : "";
         }
 
         private static int CompareFullNames(string a, string b)
         {
-            string[] pa = a.Split('_');
-            string[] pb = b.Split('_');
+            string[] pa = a.Split(new char[] { '_' });
+            string[] pb = b.Split(new char[] { '_' });
             if (pa.Length > 1 && pb.Length > 1)
             {
                 Version va, vb;

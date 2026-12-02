@@ -34,7 +34,7 @@ namespace Jusur
         // installer\Jusur.iss (MyAppVersion), src\app.manifest
         // (assemblyIdentity version) and update\manifest.json must all
         // carry this same value; bump all of them together.
-        public const string Current = "1.0.4";
+        public const string Current = "1.0.5";
     }
 
     public sealed class UpdateFileEntry
@@ -90,7 +90,7 @@ namespace Jusur
         private static int[] ParseVersion(string v)
         {
             if (string.IsNullOrWhiteSpace(v)) return new int[0];
-            string[] parts = v.Trim().Split('.');
+            string[] parts = v.Trim().Split(new char[] { '.' });
             int[] nums = new int[parts.Length];
             for (int i = 0; i < parts.Length; i++)
             {

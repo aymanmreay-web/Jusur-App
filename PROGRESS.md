@@ -1,14 +1,15 @@
 # Jusur Clean v2 — Build Progress
 
-## NEXT STAGE (registered 2026-12-02, NOT built) — 1.0.5 «متصفح كروم المحمي»
+## NEXT STAGE (registered 2026-12-02, NOT built) — 1.0.6 «متصفح كروم المحمي»
 Owner staging order (2026-12-02 03:15): «لازم مراحل العمل» — stages
 ship separately, each verified by him before the next begins.
 1.0.3 (interface) shipped alone; the 1.0.4 startup-survival round
-intervened because 1.0.3 would not start on his machine (see the
-1.0.4 entry below), so this Chrome stage was re-registered from
-1.0.4 to 1.0.5 and begins only after the owner verifies 1.0.4 on
-his machine and approves it. The spec is recorded here so nothing
-agreed is lost; none of it is built yet.
+intervened because 1.0.3 would not start on his machine, and the
+1.0.5 hotfix round intervened because 1.0.4 crashed at launch on
+his machine (see both entries below), so this Chrome stage was
+re-registered from 1.0.4 → 1.0.5 → 1.0.6 and begins only after the
+owner verifies 1.0.5 on his machine and approves it. The spec is
+recorded here so nothing agreed is lost; none of it is built yet.
 - Feature: launch one of the user's EXISTING Chrome profiles
   through Jusur. «محمي من الـVPN» (owner-confirmed meaning): the
   browser exits DIRECTLY through Jusur (Syrian route), shielded
@@ -52,8 +53,50 @@ agreed is lost; none of it is built yet.
   Profile 1 + Profile 4 → names/dirs; malformed JSON → empty, no
   throw), chosen-profile config roundtrip, launch-argument
   construction. Suite stays fully green; compile clean at
-  langversion 7.2 AND 5. Ship as 1.0.5 via the update channel
+  langversion 7.2 AND 5. Ship as 1.0.6 via the update channel
   with unauthenticated verification, as its own stage.
+
+## 1.0.5 2026-12-02 — hotfix: Framework-missing API killed every launch
+Owner's 1.0.4 crash.log (the 1.0.4 crash guard working as designed)
+showed every launch dying deterministically at
+Packages.CandidateTier → RankCandidates → SelectVerified →
+Packages.Find → AppManager.RefreshPackages → AppManager.Start:
+MissingMethodException — 'System.String[] System.String.Split(Char,
+System.StringSplitOptions)'. That overload exists in mono's
+mscorlib (so mcs compiled it and the mono selftest passed) but NOT
+in .NET Framework 4.8: mcs bound `Split('_')` to mono's exact
+Split(char) instead of Framework's Split(params char[]). Same
+invisible death almost certainly killed 1.0.3 too (pre-crash-log).
+- Fix: every char-literal Split in src/ rewritten to the explicit
+  Framework form Split(new char[] { … }) — 11 sites: Packages.cs
+  ×5, DnsResolver.cs, ProxyEngine.cs, HookManager.cs,
+  TunnelChecker.cs, Updater.cs, SelfTest.cs.
+- Whole-tree audit for the class: .Contains('/.StartsWith('/
+  .EndsWith(' (char overloads), Array.Empty, String.Create,
+  Convert.ToHexString, Enum.Parse<, Path.GetRelativePath,
+  HashCode., 3-arg File.Move, string.Join over non-string
+  enumerables — all zero hits in forbidden form (every File.Move
+  is 2-arg; every string.Join takes a string[] via ToArray()).
+- Durable gate: the official
+  Microsoft.NETFramework.ReferenceAssemblies.net48 package is
+  cached in tools/net48-refasm; the full source now also compiles
+  with mcs -nostdlib against ONLY those reference assemblies at
+  langversion 5 AND 7.2 (clean). Probe-verified: the gate rejects
+  both Split(char, StringSplitOptions) and Split(char) — any API
+  the Framework lacks now fails the build in the sandbox.
+- Selftest guard: new source.fx48-scan case scans src/*.cs for
+  the forbidden patterns (built by concatenation so the scanner
+  does not match itself); skips when no src tree sits beside the
+  exe. Suite: 100 passed / 0 failed under mono in shipped layout.
+- Ship: mcs langversion 5 (build-setup's csc dialect) + win32icon;
+  app.manifest (1.0.5.0, requireAdministrator) embedded by the PE
+  resource rebuild — all 9 pre-existing leaves byte-identical,
+  manifest leaf == src/app.manifest. update/ regenerated
+  (Jusur.exe SHA-256 in manifest.json), hook DLL payloads
+  unchanged (e27850f7… / b04f0cb1…). Recovery file
+  dist-recovery/Jusur-1.0.5.exe decoded from the shipped payload
+  (his 1.0.4 crashes before its updater can run, so the channel
+  alone cannot reach him).
 
 ## 1.0.4 2026-12-02 — startup survival: no more silent death after update
 Owner report on 1.0.3: UAC consent given, then NOTHING starts —

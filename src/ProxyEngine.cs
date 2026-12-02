@@ -338,7 +338,7 @@ namespace Jusur
                 string headerText = ReadHttpHeaders(client);
                 if (headerText == null) { result = "bad_request"; return; }
                 string firstLine = headerText.Split(new string[] { "\r\n" }, StringSplitOptions.None)[0];
-                string[] parts = firstLine.Split(' ');
+                string[] parts = firstLine.Split(new char[] { ' ' });
                 if (parts.Length < 3 || !string.Equals(parts[0], "CONNECT", StringComparison.OrdinalIgnoreCase))
                 {
                     SendHttp(client, "405 Method Not Allowed", "Only CONNECT is supported.");

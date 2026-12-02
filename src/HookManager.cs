@@ -56,7 +56,7 @@ namespace Jusur
         {
             Dictionary<string, string> d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (text == null) return d;
-            foreach (string rawLine in text.Split('\n'))
+            foreach (string rawLine in text.Split(new char[] { '\n' }))
             {
                 string line = rawLine.TrimEnd('\r', ' ', '\t');
                 int eq = line.IndexOf('=');
