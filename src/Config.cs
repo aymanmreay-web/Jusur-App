@@ -154,4 +154,30 @@ namespace Jusur
 
         public bool HasProxyPassword { get { return !string.IsNullOrEmpty(ProxyPasswordProtected); } }
     }
+
+    // Pure validation for the settings dialog's numeric text fields.
+    // Latin digits only (the owner's numerals standard — Arabic-Indic
+    // digits are rejected, never silently reinterpreted). Shared by
+    // SettingsForm (which shows the returned message inline) and by
+    // SelfTest. Returns null and sets value on success; otherwise an
+    // Arabic error message (the caller prefixes the field's caption).
+    public static class IntField
+    {
+        public static string Check(string text, int min, int max, out int value)
+        {
+            value = 0;
+            string t = (text ?? "").Trim();
+            if (t.Length == 0) return "الحقل فارغ — أدخل رقماً.";
+            long acc = 0;
+            foreach (char ch in t)
+            {
+                if (ch < '0' || ch > '9') return "أدخل أرقاماً لاتينية فقط (0-9).";
+                acc = acc * 10 + (ch - '0');
+                if (acc > 1000000000L) return "الرقم أكبر من المسموح (" + max + ").";
+            }
+            if (acc < min || acc > max) return "القيمة يجب أن تكون بين " + min + " و" + max + ".";
+            value = (int)acc;
+            return null;
+        }
+    }
 }

@@ -1,7 +1,16 @@
 // Jusur — settings dialog. Saving validates, writes the config atomically,
 // and applies changes (engine restart, hook redeploy, lock rebuild).
+//
+// Layout rules (owner defect round 2026-12-02): numeric fields are plain
+// TextBoxes — a NumericUpDown's spinner is torn apart by WinForms RTL
+// mirroring on real Windows — validated as Latin digits through
+// IntField.Check, with every problem reported in an inline label (no
+// message boxes). Every row is AutoSize; check boxes sit one per row
+// with their full text on the box itself, so nothing can overlap or
+// clip at 100%, 125% or 150% display scaling.
 using System;
 using System.Drawing;
+using System.Globalization;
 using System.Windows.Forms;
 
 namespace Jusur
@@ -11,9 +20,12 @@ namespace Jusur
         private readonly JusurConfig _cfg;
         private readonly AppManager _manager;
 
-        private NumericUpDown _socksPort, _httpPort, _interval, _grace;
+        private TextBox _socksPort, _httpPort, _interval, _grace;
         private TextBox _country, _wifiName, _proxyUser, _password;
         private CheckBox _allowPrivate, _cutUnverified, _lockEnabled, _hookEnabled;
+        private Label _feedback;
+        private Button _saveButton;
+        private System.Windows.Forms.Timer _closeTimer;
 
         public SettingsForm(JusurConfig cfg, AppManager manager)
         {
@@ -27,7 +39,8 @@ namespace Jusur
             StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new Size(520, 560);
+            ClientSize = new Size(600, 640);
+            MinimumSize = new Size(560, 520);
             Font = UiFonts.Get(10f, FontStyle.Regular);
             BuildLayout();
             LoadValues();
@@ -37,16 +50,17 @@ namespace Jusur
         {
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
+            t.AutoScroll = true;   // overflow scrolls; it never overlaps
             t.ColumnCount = 2;
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
-            t.Padding = new Padding(12);
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 245));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            t.Padding = new Padding(14);
             int row = 0;
-            _socksPort = Num(t, row++, "منفذ SOCKS", 1, 65535);
-            _httpPort = Num(t, row++, "منفذ HTTP CONNECT", 1, 65535);
+            _socksPort = Num(t, row++, "منفذ SOCKS");
+            _httpPort = Num(t, row++, "منفذ HTTP CONNECT");
             _country = Txt(t, row++, "البلد المتوقع للخروج");
-            _interval = Num(t, row++, "فاصل فحص النفق (ثانية)", 30, 3600);
-            _grace = Num(t, row++, "مهلة التحقق قبل القطع (ثانية)", 10, 3600);
+            _interval = Num(t, row++, "فاصل فحص النفق (ثانية)");
+            _grace = Num(t, row++, "مهلة التحقق قبل القطع (ثانية)");
             _wifiName = Txt(t, row++, "اسم محوّل الواي فاي (فارغ = تلقائي)");
             _proxyUser = Txt(t, row++, "مستخدم البروكسي");
             _password = Txt(t, row++, "كلمة سر جديدة (فارغ = إبقاء)");
@@ -55,67 +69,91 @@ namespace Jusur
             _cutUnverified = Chk(t, row++, "قطع التطبيق إن لم يثبت مروره عبر النفق");
             _lockEnabled = Chk(t, row++, "قفل جدار الحماية");
             _hookEnabled = Chk(t, row++, "محوّل جسور (الحقن)");
-            t.RowCount = row + 1;
 
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            _feedback = new Label();
+            _feedback.Text = "";
+            _feedback.AutoSize = true;         // wraps at the cap; row grows
+            _feedback.MaximumSize = new Size(560, 0);
+            _feedback.Dock = DockStyle.Fill;
+            _feedback.ForeColor = UiColors.ErrFg;
+            _feedback.Padding = new Padding(0, 6, 0, 2);
+            t.Controls.Add(_feedback, 0, row);
+            t.SetColumnSpan(_feedback, 2);
+            row++;
+
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             FlowLayoutPanel buttons = new FlowLayoutPanel();
             buttons.FlowDirection = FlowDirection.RightToLeft;
+            buttons.WrapContents = false;
+            buttons.AutoSize = true;
             buttons.Dock = DockStyle.Fill;
-            Button save = new Button();
-            save.Text = "حفظ وتطبيق";
-            save.AutoSize = true;
-            save.Height = 36;
-            save.BackColor = UiColors.Green;
-            save.ForeColor = Color.White;
-            save.FlatStyle = FlatStyle.Flat;
-            save.Click += delegate { OnSave(); };
-            buttons.Controls.Add(save);
+            buttons.Margin = new Padding(0);
+            _saveButton = new Button();
+            _saveButton.Text = "حفظ وتطبيق";
+            _saveButton.AutoSize = true;
+            _saveButton.MinimumSize = new Size(120, 36);
+            _saveButton.Margin = new Padding(0, 0, 8, 0);
+            _saveButton.BackColor = UiColors.Green;
+            _saveButton.ForeColor = Color.White;
+            _saveButton.FlatStyle = FlatStyle.Flat;
+            _saveButton.Click += delegate { OnSave(); };
+            buttons.Controls.Add(_saveButton);
             Button cancel = new Button();
             cancel.Text = "إلغاء";
             cancel.AutoSize = true;
-            cancel.Height = 36;
+            cancel.MinimumSize = new Size(90, 36);
+            cancel.Margin = new Padding(0);
             cancel.Click += delegate { Close(); };
             buttons.Controls.Add(cancel);
             t.Controls.Add(buttons, 0, row);
             t.SetColumnSpan(buttons, 2);
+            row++;
+            t.RowCount = row;
             Controls.Add(t);
         }
 
-        private NumericUpDown Num(TableLayoutPanel t, int row, string caption, int min, int max)
+        // A numeric field: Latin digits typed into a plain TextBox
+        // (LTR content even inside the RTL form), validated on save.
+        private TextBox Num(TableLayoutPanel t, int row, string caption)
         {
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-            Label l = new Label();
-            l.Text = caption;
-            l.TextAlign = ContentAlignment.MiddleLeft;
-            l.Dock = DockStyle.Fill;
-            t.Controls.Add(l, 0, row);
-            NumericUpDown n = new NumericUpDown();
-            n.Minimum = min;
-            n.Maximum = max;
-            n.Dock = DockStyle.Fill;
-            t.Controls.Add(n, 1, row);
-            return n;
+            TextBox tb = Field(t, row, caption);
+            tb.RightToLeft = RightToLeft.No;
+            return tb;
         }
 
         private TextBox Txt(TableLayoutPanel t, int row, string caption)
         {
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+            return Field(t, row, caption);
+        }
+
+        private TextBox Field(TableLayoutPanel t, int row, string caption)
+        {
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Label l = new Label();
             l.Text = caption;
+            l.AutoSize = true;
             l.TextAlign = ContentAlignment.MiddleLeft;
             l.Dock = DockStyle.Fill;
+            l.Padding = new Padding(0, 6, 0, 6);
             t.Controls.Add(l, 0, row);
             TextBox tb = new TextBox();
             tb.Dock = DockStyle.Fill;
+            tb.MinimumSize = new Size(170, 0);
+            tb.Margin = new Padding(0, 4, 0, 4);
             t.Controls.Add(tb, 1, row);
             return tb;
         }
 
         private CheckBox Chk(TableLayoutPanel t, int row, string caption)
         {
-            t.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             CheckBox cb = new CheckBox();
             cb.Text = caption;
+            cb.AutoSize = true;                 // sizes to its (wrapped) text
+            cb.MaximumSize = new Size(560, 0);  // wraps instead of clipping
             cb.Dock = DockStyle.Fill;
+            cb.Padding = new Padding(0, 7, 0, 7);
             t.Controls.Add(cb, 0, row);
             t.SetColumnSpan(cb, 2);
             return cb;
@@ -123,11 +161,11 @@ namespace Jusur
 
         private void LoadValues()
         {
-            _socksPort.Value = _cfg.SocksPort;
-            _httpPort.Value = _cfg.HttpPort;
+            _socksPort.Text = _cfg.SocksPort.ToString(CultureInfo.InvariantCulture);
+            _httpPort.Text = _cfg.HttpPort.ToString(CultureInfo.InvariantCulture);
             _country.Text = _cfg.ExpectedCountry;
-            _interval.Value = _cfg.TunnelCheckIntervalSec;
-            _grace.Value = _cfg.GuardGraceSec;
+            _interval.Text = _cfg.TunnelCheckIntervalSec.ToString(CultureInfo.InvariantCulture);
+            _grace.Text = _cfg.GuardGraceSec.ToString(CultureInfo.InvariantCulture);
             _wifiName.Text = _cfg.WifiAdapterName;
             _proxyUser.Text = _cfg.ProxyUser;
             _allowPrivate.Checked = _cfg.AllowPrivateTargets;
@@ -136,18 +174,34 @@ namespace Jusur
             _hookEnabled.Checked = _cfg.HookEnabled;
         }
 
+        private void Fail(string caption, string error, Control field)
+        {
+            _feedback.ForeColor = UiColors.ErrFg;
+            _feedback.Text = caption + ": " + error;
+            try { field.Focus(); } catch { }
+        }
+
         private void OnSave()
         {
-            if ((int)_socksPort.Value == (int)_httpPort.Value)
-            {
-                MessageBox.Show("يجب أن يختلف منفذ SOCKS عن منفذ HTTP.", "جسور", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-            _cfg.SocksPort = (int)_socksPort.Value;
-            _cfg.HttpPort = (int)_httpPort.Value;
+            int socks, http, interval, grace;
+            string err;
+            if ((err = IntField.Check(_socksPort.Text, 1, 65535, out socks)) != null)
+            { Fail("منفذ SOCKS", err, _socksPort); return; }
+            if ((err = IntField.Check(_httpPort.Text, 1, 65535, out http)) != null)
+            { Fail("منفذ HTTP CONNECT", err, _httpPort); return; }
+            if (socks == http)
+            { Fail("المنافذ", "يجب أن يختلف منفذ SOCKS عن منفذ HTTP.", _httpPort); return; }
+            if ((err = IntField.Check(_interval.Text, 30, 3600, out interval)) != null)
+            { Fail("فاصل فحص النفق", err, _interval); return; }
+            if ((err = IntField.Check(_grace.Text, 10, 3600, out grace)) != null)
+            { Fail("مهلة التحقق قبل القطع", err, _grace); return; }
+
+            _feedback.Text = "";
+            _cfg.SocksPort = socks;
+            _cfg.HttpPort = http;
             _cfg.ExpectedCountry = _country.Text.Trim();
-            _cfg.TunnelCheckIntervalSec = (int)_interval.Value;
-            _cfg.GuardGraceSec = (int)_grace.Value;
+            _cfg.TunnelCheckIntervalSec = interval;
+            _cfg.GuardGraceSec = grace;
             _cfg.WifiAdapterName = _wifiName.Text.Trim();
             _cfg.ProxyUser = _proxyUser.Text.Trim();
             _cfg.AllowPrivateTargets = _allowPrivate.Checked;
@@ -162,13 +216,23 @@ namespace Jusur
             }
             catch (Exception ex)
             {
-                MessageBox.Show("تعذّر حفظ الإعدادات: " + ex.Message, "جسور", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                _feedback.ForeColor = UiColors.ErrFg;
+                _feedback.Text = "تعذّر حفظ الإعدادات: " + ex.Message;
                 return;
             }
             _manager.Events.Add("config_saved", "ok", "", "من الإعدادات");
             _manager.ApplyConfigChanges();
-            MessageBox.Show("حُفظت الإعدادات وطُبّقت.", "جسور", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            Close();
+            // Inline confirmation, then close — no message box.
+            _feedback.ForeColor = UiColors.OkFg;
+            _feedback.Text = "حُفظت الإعدادات وطُبّقت.";
+            _saveButton.Enabled = false;
+            if (_closeTimer == null)
+            {
+                _closeTimer = new System.Windows.Forms.Timer();
+                _closeTimer.Interval = 900;
+                _closeTimer.Tick += delegate { _closeTimer.Stop(); Close(); };
+            }
+            _closeTimer.Start();
         }
     }
 }

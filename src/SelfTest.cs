@@ -38,6 +38,7 @@ namespace Jusur
             {
                 TestJson();
                 TestConfig(root);
+                TestSettingsNumeric();
                 TestHookCfg();
                 TestComplement();
                 TestNetworkSelect();
@@ -96,6 +97,29 @@ namespace Jusur
             JusurConfig legacy = JusurConfig.Load(dir2);
             Check("config.legacy-set-aside", legacy.LoadNote == "legacy-config-set-aside"
                 && legacy.SocksPort == 1080 && !File.Exists(Path.Combine(dir2, "config.json")));
+        }
+
+        private static void TestSettingsNumeric()
+        {
+            // The settings dialog's numeric TextBoxes, validated through
+            // the same pure helper the dialog uses (IntField.Check).
+            int v;
+            Check("settings.num-valid", IntField.Check("1080", 1, 65535, out v) == null && v == 1080);
+            Check("settings.num-trim", IntField.Check(" 808 ", 1, 65535, out v) == null && v == 808);
+            Check("settings.num-leading-zero", IntField.Check("01080", 1, 65535, out v) == null && v == 1080);
+            Check("settings.num-empty", IntField.Check("", 1, 65535, out v) != null);
+            Check("settings.num-blank", IntField.Check("   ", 1, 65535, out v) != null);
+            Check("settings.num-alpha", IntField.Check("10a0", 1, 65535, out v) != null);
+            Check("settings.num-negative", IntField.Check("-5", 1, 65535, out v) != null);
+            Check("settings.num-arabic-digits", IntField.Check("١٠٨٠", 1, 65535, out v) != null);
+            Check("settings.num-below-min", IntField.Check("0", 1, 65535, out v) != null);
+            Check("settings.num-at-max", IntField.Check("65535", 1, 65535, out v) == null && v == 65535);
+            Check("settings.num-above-max", IntField.Check("65536", 1, 65535, out v) != null);
+            Check("settings.num-interval-min", IntField.Check("30", 30, 3600, out v) == null && v == 30);
+            Check("settings.num-interval-below", IntField.Check("29", 30, 3600, out v) != null);
+            Check("settings.num-grace-min", IntField.Check("10", 10, 3600, out v) == null && v == 10);
+            Check("settings.num-grace-max", IntField.Check("3600", 10, 3600, out v) == null && v == 3600);
+            Check("settings.num-huge", IntField.Check("99999999999999999999", 1, 65535, out v) != null);
         }
 
         private static void TestHookCfg()

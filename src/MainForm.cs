@@ -55,6 +55,7 @@ namespace Jusur
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(1160, 800);
             MinimumSize = new Size(1000, 680);
+            BackColor = Color.FromArgb(240, 243, 246);   // sections sit on it as white cards
             Font = UiFonts.Get(10f, FontStyle.Regular);
             try { Icon = new Icon(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "assets", "icons", "jusur-app.ico")); }
             catch { }
@@ -194,11 +195,10 @@ namespace Jusur
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
             t.BackColor = UiColors.Navy;
-            t.ColumnCount = 3;
+            t.ColumnCount = 2;
             t.RowCount = 1;
             t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // brand block
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));  // spacer
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // buttons
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));  // buttons take the rest
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             t.Padding = new Padding(18, 10, 14, 10);
 
@@ -234,20 +234,24 @@ namespace Jusur
             brandBlock.Controls.Add(tagEn, 0, 2);
             t.Controls.Add(brandBlock, 0, 0);
 
+            // The buttons fill whatever width the brand leaves and WRAP
+            // to a second row when the window is narrow or the display
+            // scaling is large — they can never run past the edge or
+            // ride over the brand (owner defect, 2026-12-02).
             FlowLayoutPanel buttons = new FlowLayoutPanel();
             buttons.FlowDirection = FlowDirection.RightToLeft;
-            buttons.WrapContents = false;
-            buttons.AutoSize = true;
+            buttons.WrapContents = true;
+            buttons.Dock = DockStyle.Fill;
             buttons.BackColor = Color.Transparent;
             buttons.Margin = new Padding(0);
-            buttons.Anchor = AnchorStyles.None; // centred in its cell, never over the brand
+            buttons.Padding = new Padding(0, 8, 0, 8);
             buttons.Controls.Add(HeaderButton("إيقاف آمن", UiColors.Red, delegate { OnSafeExit(); }));
             buttons.Controls.Add(HeaderButton("تصغير", Color.FromArgb(38, 64, 88), delegate { Hide(); }));
             buttons.Controls.Add(HeaderButton("معالج الإعداد", Color.FromArgb(38, 64, 88), delegate { OnWizard(); }));
             buttons.Controls.Add(HeaderButton("التحديثات", Color.FromArgb(38, 64, 88), delegate { CheckForUpdates(true); }));
             buttons.Controls.Add(HeaderButton("الإعدادات", Color.FromArgb(38, 64, 88), delegate { OnSettings(); }));
             buttons.Controls.Add(HeaderButton("تحقق الآن", UiColors.Blue, delegate { OnCheckNow(); }));
-            t.Controls.Add(buttons, 2, 0);
+            t.Controls.Add(buttons, 1, 0);
             return t;
         }
 
@@ -256,8 +260,12 @@ namespace Jusur
             Button b = new Button();
             b.Text = text;
             b.AutoSize = true;
-            b.MinimumSize = new Size(0, 38);
-            b.Padding = new Padding(10, 4, 10, 4);
+            // Arabic display fonts (Tajawal/Cairo) draw glyphs beyond
+            // the measured em box; at the owner's scaling the old
+            // 38px/4px metrics sheared the text top and bottom. The
+            // height now carries real air around the glyphs.
+            b.MinimumSize = new Size(0, 46);
+            b.Padding = new Padding(12, 9, 12, 9);
             b.Margin = new Padding(4);
             b.FlatStyle = FlatStyle.Flat;
             b.FlatAppearance.BorderSize = 0;
@@ -268,26 +276,54 @@ namespace Jusur
             return b;
         }
 
+        // A dashboard section: a title row + the content, as ONE
+        // TableLayoutPanel on a white card. Sections are deliberately
+        // NOT GroupBoxes and contain no Panel wrappers: on .NET
+        // Framework a GroupBox/Panel with AutoSize=false reports its
+        // DEFAULT size (200x100) as its preferred size, so any AutoSize
+        // row measuring it allots ~100px no matter how tall the content
+        // really is — the owner's 1.0.2 screenshots show the instant-
+        // state rows spilling out of exactly such a capped section
+        // (defects B/C, 2026-12-02). A TableLayoutPanel measures its
+        // rows recursively and honestly at any DPI. Frames come from
+        // CellBorderStyle on the inner grids, never from Panels.
+        private Control Section(string title, Control content)
+        {
+            TableLayoutPanel s = new TableLayoutPanel();
+            s.Dock = DockStyle.Fill;
+            s.BackColor = Color.White;
+            s.ColumnCount = 1;
+            s.RowCount = 2;
+            s.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // title
+            s.RowStyles.Add(new RowStyle(SizeType.Percent, 100));  // content
+            s.Margin = new Padding(4);
+            s.Padding = new Padding(10, 6, 10, 8);
+            Label h = new Label();
+            h.Text = title;
+            h.Font = UiFonts.Get(10.5f, FontStyle.Bold);
+            h.ForeColor = UiColors.Navy;
+            h.AutoSize = true;
+            h.Dock = DockStyle.Fill;
+            h.Margin = new Padding(0, 0, 0, 4);
+            s.Controls.Add(h, 0, 0);
+            content.Margin = new Padding(0);
+            s.Controls.Add(content, 0, 1);
+            return s;
+        }
+
         private Control BuildPipeline()
         {
-            GroupBox gb = new GroupBox();
-            gb.Text = "مسار الحماية";
-            gb.Dock = DockStyle.Fill;
-            gb.Font = UiFonts.Get(10f, FontStyle.Bold);
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
             t.ColumnCount = 5;
             t.RowCount = 1;
+            t.CellBorderStyle = TableLayoutPanelCellBorderStyle.Single;
             t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             for (int i = 0; i < 5; i++) t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20));
             string[] keys = { "net", "engine", "tunnel", "lock", "hook" };
             string[] titles = { "١ الشبكة", "٢ محرك جسور", "٣ النفق", "٤ جدار الحماية", "٥ محوّل جسور" };
             for (int i = 0; i < 5; i++)
             {
-                Panel cell = new Panel();
-                cell.Dock = DockStyle.Fill;
-                cell.BorderStyle = BorderStyle.FixedSingle;
-                cell.Margin = new Padding(3);
                 TableLayoutPanel inner = new TableLayoutPanel();
                 inner.Dock = DockStyle.Fill;
                 inner.ColumnCount = 1;
@@ -295,6 +331,7 @@ namespace Jusur
                 inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 inner.Padding = new Padding(6, 4, 6, 4);
+                inner.Margin = new Padding(0);
 
                 FlowLayoutPanel head = new FlowLayoutPanel();
                 head.AutoSize = true;
@@ -323,13 +360,11 @@ namespace Jusur
                 state.Dock = DockStyle.Fill;
                 state.Margin = new Padding(0);
                 inner.Controls.Add(state, 0, 1);
-                cell.Controls.Add(inner);
                 _stepDots[keys[i]] = dot;
                 _stepTexts[keys[i]] = state;
-                t.Controls.Add(cell, i, 0);
+                t.Controls.Add(inner, i, 0);
             }
-            gb.Controls.Add(t);
-            return gb;
+            return Section("مسار الحماية", t);
         }
 
         private Control BuildMiddle()
@@ -348,10 +383,6 @@ namespace Jusur
 
         private Control BuildAppsCard()
         {
-            GroupBox gb = new GroupBox();
-            gb.Text = "التطبيقات والوسيط";
-            gb.Dock = DockStyle.Fill;
-            gb.Font = UiFonts.Get(10f, FontStyle.Bold);
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
             t.ColumnCount = 1;
@@ -361,8 +392,7 @@ namespace Jusur
             t.Controls.Add(AppRow("واتساب العادي", out _normalState, out _btnLaunchNormal, out _btnStopNormal, "normal"), 0, 1);
             t.Controls.Add(SimpleRow("محوّل جسور الداخلي", out _hookState), 0, 2);
             t.Controls.Add(SimpleRow("محرك البروكسي الداخلي", out _engineState), 0, 3);
-            gb.Controls.Add(t);
-            return gb;
+            return Section("التطبيقات والوسيط", t);
         }
 
         private Control AppRow(string name, out Label state, out Button launch, out Button stop, string which)
@@ -374,8 +404,8 @@ namespace Jusur
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 86));
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 84));
             Label nm = new Label();
             nm.Text = name;
             nm.Font = UiFonts.Get(11f, FontStyle.Bold);
@@ -442,10 +472,6 @@ namespace Jusur
 
         private Control BuildInstantState()
         {
-            GroupBox gb = new GroupBox();
-            gb.Text = "الحالة اللحظية";
-            gb.Dock = DockStyle.Fill;
-            gb.Font = UiFonts.Get(10f, FontStyle.Bold);
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
             t.ColumnCount = 2;
@@ -486,8 +512,7 @@ namespace Jusur
                 t.Controls.Add(v, 1, i);
                 _rows[rows[i, 0]] = v;
             }
-            gb.Controls.Add(t);
-            return gb;
+            return Section("الحالة اللحظية", t);
         }
 
         private Control BuildSummaryAndNetwork()
@@ -500,27 +525,19 @@ namespace Jusur
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
 
-            GroupBox summary = new GroupBox();
-            summary.Text = "ملخص أحداث اليوم";
-            summary.Dock = DockStyle.Fill;
-            summary.Font = UiFonts.Get(10f, FontStyle.Bold);
             TableLayoutPanel tiles = new TableLayoutPanel();
             tiles.Dock = DockStyle.Fill;
             tiles.ColumnCount = 4;
             tiles.RowCount = 1;
+            tiles.CellBorderStyle = TableLayoutPanelCellBorderStyle.Single;
             tiles.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             for (int i = 0; i < 4; i++) tiles.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
             _tileLeaks = Tile(tiles, 0, "تسربات");
             _tileCuts = Tile(tiles, 1, "قطع حماية");
             _tileNet = Tile(tiles, 2, "تغيّرات شبكة");
             _tileRun = Tile(tiles, 3, "أطول تشغيل");
-            summary.Controls.Add(tiles);
-            t.Controls.Add(summary, 0, 0);
+            t.Controls.Add(Section("ملخص أحداث اليوم", tiles), 0, 0);
 
-            GroupBox net = new GroupBox();
-            net.Text = "الشبكة والخروج الفعلي";
-            net.Dock = DockStyle.Fill;
-            net.Font = UiFonts.Get(10f, FontStyle.Bold);
             TableLayoutPanel nt = new TableLayoutPanel();
             nt.Dock = DockStyle.Fill;
             nt.ColumnCount = 2;
@@ -532,17 +549,16 @@ namespace Jusur
             _netGateway = NetRow(nt, 2, "البوابة");
             _netTunnelExit = NetRow(nt, 3, "الخروج عبر النفق (ipinfo)");
             _netDirectExit = NetRow(nt, 4, "خروج باقي الجهاز (VPN)");
-            net.Controls.Add(nt);
-            t.Controls.Add(net, 1, 0);
+            t.Controls.Add(Section("الشبكة والخروج الفعلي", nt), 1, 0);
             return t;
         }
 
         private Label Tile(TableLayoutPanel parent, int col, string caption)
         {
-            Panel p = new Panel();
-            p.Dock = DockStyle.Fill;
-            p.BorderStyle = BorderStyle.FixedSingle;
-            p.Margin = new Padding(3);
+            // The tile IS a table (value row + caption row) placed
+            // directly in the tiles grid — no Panel wrapper, whose
+            // default-size preferred height clipped the value glyphs
+            // in 1.0.2 (defect C). The frame is the grid's cell border.
             TableLayoutPanel inner = new TableLayoutPanel();
             inner.Dock = DockStyle.Fill;
             inner.ColumnCount = 1;
@@ -550,6 +566,7 @@ namespace Jusur
             inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             inner.Padding = new Padding(6, 4, 6, 4);
+            inner.Margin = new Padding(0);
             Label value = new Label();
             value.Text = "0";
             value.Font = UiFonts.Get(17f, FontStyle.Bold);
@@ -567,8 +584,7 @@ namespace Jusur
             cap.TextAlign = ContentAlignment.MiddleCenter;
             cap.Margin = new Padding(0);
             inner.Controls.Add(cap, 0, 1);
-            p.Controls.Add(inner);
-            parent.Controls.Add(p, col, 0);
+            parent.Controls.Add(inner, col, 0);
             return value;
         }
 
@@ -596,14 +612,15 @@ namespace Jusur
 
         private Control BuildEvents()
         {
-            GroupBox gb = new GroupBox();
-            gb.Text = "الأحداث والاتصالات";
-            gb.Dock = DockStyle.Fill;
-            gb.Font = UiFonts.Get(10f, FontStyle.Bold);
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
             t.ColumnCount = 1;
             t.RowCount = 2;
+            // A breath of top padding: in 1.0.2 the grid's column
+            // header rode under the GroupBox title chrome and clipped
+            // (defect D); the title is its own row now and the grid
+            // starts clear of it.
+            t.Padding = new Padding(0, 4, 0, 0);
             t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
@@ -654,8 +671,7 @@ namespace Jusur
             };
             buttons.Controls.Add(folder);
             t.Controls.Add(buttons, 0, 1);
-            gb.Controls.Add(t);
-            return gb;
+            return Section("الأحداث والاتصالات", t);
         }
 
         // ---------------- actions ----------------

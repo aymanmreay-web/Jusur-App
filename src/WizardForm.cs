@@ -14,7 +14,8 @@ namespace Jusur
     {
         private readonly JusurConfig _cfg;
         private readonly AppManager _manager;
-        private ListView _steps;
+        private Label[] _stepGlyphs;
+        private Label[] _stepDetails;
         private TextBox _password;
         private Button _runButton;
         private Button _finishButton;
@@ -45,22 +46,10 @@ namespace Jusur
             StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new Size(640, 520);
-            MinimumSize = new Size(640, 520);
+            ClientSize = new Size(660, 560);
+            MinimumSize = new Size(660, 560);
             Font = UiFonts.Get(10f, FontStyle.Regular);
             BuildLayout();
-        }
-
-        // ListView column widths are NOT scaled by form autoscaling, so
-        // they are multiplied by the live DPI factor explicitly.
-        private static float DpiScale()
-        {
-            try
-            {
-                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
-                    return g.DpiX / 96f;
-            }
-            catch { return 1f; }
         }
 
         private void BuildLayout()
@@ -79,32 +68,62 @@ namespace Jusur
 
             Label intro = new Label();
             intro.Text = "يتحقق المعالج من كل طبقة فعلياً قبل اعتمادها. لن يُعلَّم أي بند بنجاح ما لم ينجح فحصه الحقيقي.";
-            intro.AutoSize = true;   // wraps to the row width; the row grows
+            intro.AutoSize = true;   // wraps at the cap width; the row grows
+            intro.MaximumSize = new Size(620, 0);
             intro.Dock = DockStyle.Fill;
             root.Controls.Add(intro, 0, 0);
 
-            _steps = new ListView();
-            _steps.View = View.Details;
-            _steps.FullRowSelect = true;
-            _steps.GridLines = true;
-            _steps.Dock = DockStyle.Fill;
-            _steps.MinimumSize = new Size(0, 200);
-            float dpi = DpiScale();
-            _steps.Columns.Add("الحالة", (int)(64 * dpi));
-            _steps.Columns.Add("الخطوة", (int)(200 * dpi));
-            _steps.Columns.Add("التفاصيل", (int)(316 * dpi));
-            foreach (string n in StepNames)
+            // The steps are a table grid, NOT a ListView: fixed ListView
+            // columns overflowed off the dialog's edge on the owner's
+            // machine. Here the name column sizes to the widest step
+            // name, the detail label wraps inside the remaining width,
+            // and every row grows with its text — no columns to push
+            // out, no horizontal scrolling, at any display scaling.
+            TableLayoutPanel steps = new TableLayoutPanel();
+            steps.Dock = DockStyle.Fill;
+            steps.ColumnCount = 3;
+            steps.RowCount = StepNames.Length;
+            steps.CellBorderStyle = TableLayoutPanelCellBorderStyle.Single;
+            steps.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 40));
+            steps.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            steps.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            _stepGlyphs = new Label[StepNames.Length];
+            _stepDetails = new Label[StepNames.Length];
+            for (int i = 0; i < StepNames.Length; i++)
             {
-                ListViewItem item = new ListViewItem("—");
-                item.SubItems.Add(n);
-                item.SubItems.Add("");
-                _steps.Items.Add(item);
+                steps.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                Label glyph = new Label();
+                glyph.Text = "—";
+                glyph.AutoSize = true;
+                glyph.Dock = DockStyle.Fill;
+                glyph.TextAlign = ContentAlignment.MiddleCenter;
+                glyph.Font = UiFonts.Get(12f, FontStyle.Bold);
+                glyph.Padding = new Padding(0, 5, 0, 5);
+                steps.Controls.Add(glyph, 0, i);
+                Label name = new Label();
+                name.Text = StepNames[i];
+                name.AutoSize = true;
+                name.Dock = DockStyle.Fill;
+                name.TextAlign = ContentAlignment.MiddleLeft;
+                name.Font = UiFonts.Get(10f, FontStyle.Bold);
+                name.Padding = new Padding(4, 5, 4, 5);
+                steps.Controls.Add(name, 1, i);
+                Label detail = new Label();
+                detail.Text = "";
+                detail.AutoSize = true;   // wraps to the cell width; row grows
+                detail.Dock = DockStyle.Fill;
+                detail.TextAlign = ContentAlignment.MiddleLeft;
+                detail.Padding = new Padding(4, 5, 4, 5);
+                steps.Controls.Add(detail, 2, i);
+                _stepGlyphs[i] = glyph;
+                _stepDetails[i] = detail;
             }
-            root.Controls.Add(_steps, 0, 1);
+            root.Controls.Add(steps, 0, 1);
 
             Label pwLabel = new Label();
             pwLabel.Text = "كلمة سر البروكسي (اتركها فارغة لتُولَّد تلقائياً وتُعرض هنا):";
             pwLabel.AutoSize = true;
+            pwLabel.MaximumSize = new Size(620, 0);
             pwLabel.Dock = DockStyle.Fill;
             pwLabel.Padding = new Padding(0, 8, 0, 4);
             root.Controls.Add(pwLabel, 0, 2);
@@ -120,6 +139,7 @@ namespace Jusur
             pwRow.Margin = new Padding(0);
             _password = new TextBox();
             _password.Dock = DockStyle.Fill;
+            _password.MinimumSize = new Size(260, 0);
             _password.Margin = new Padding(0, 2, 6, 2);
             pwRow.Controls.Add(_password, 0, 0);
             Button gen = new Button();
@@ -180,6 +200,13 @@ namespace Jusur
             return new string(buf);
         }
 
+        private void RefreshFinish()
+        {
+            bool all = true;
+            foreach (bool b in _results) if (!b) all = false;
+            _finishButton.Enabled = all && !_running;
+        }
+
         private void SetStep(int idx, bool ok, string detail)
         {
             if (InvokeRequired)
@@ -188,13 +215,10 @@ namespace Jusur
                 return;
             }
             _results[idx] = ok;
-            ListViewItem item = _steps.Items[idx];
-            item.Text = ok ? "✓" : "✕";
-            item.ForeColor = ok ? UiColors.OkFg : UiColors.ErrFg;
-            item.SubItems[2].Text = detail ?? "";
-            bool all = true;
-            foreach (bool b in _results) if (!b) all = false;
-            _finishButton.Enabled = all && !_running;
+            _stepGlyphs[idx].Text = ok ? "✓" : "✕";
+            _stepGlyphs[idx].ForeColor = ok ? UiColors.OkFg : UiColors.ErrFg;
+            _stepDetails[idx].Text = detail ?? "";
+            RefreshFinish();
         }
 
         // Amber middle state: the layer itself works, but an outside
@@ -208,13 +232,10 @@ namespace Jusur
                 return;
             }
             _results[idx] = true;
-            ListViewItem item = _steps.Items[idx];
-            item.Text = "!";
-            item.ForeColor = UiColors.WarnFg;
-            item.SubItems[2].Text = detail ?? "";
-            bool all = true;
-            foreach (bool b in _results) if (!b) all = false;
-            _finishButton.Enabled = all && !_running;
+            _stepGlyphs[idx].Text = "!";
+            _stepGlyphs[idx].ForeColor = UiColors.WarnFg;
+            _stepDetails[idx].Text = detail ?? "";
+            RefreshFinish();
         }
 
         private void RunChecks()

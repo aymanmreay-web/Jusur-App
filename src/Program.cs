@@ -106,6 +106,10 @@ namespace Jusur
             catch { }
         }
 
+        // The --screenshot layout harness renders the dashboard without
+        // a message loop; it needs the form this context owns.
+        internal MainForm DashboardForm { get { return _form; } }
+
         public void ShowForm()
         {
             if (_form == null || _form.IsDisposed) return;
@@ -182,6 +186,25 @@ namespace Jusur
             // (TunnelChecker.FetchViaProxy).
             try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12 | SecurityProtocolType.Tls13; }
             catch { try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { } }
+
+            if (args.Length >= 1 && args[0] == "--screenshot")
+            {
+                // Layout harness: renders the dashboard + dialogs to
+                // PNGs on THIS machine (real runtime, real DPI) and
+                // exits. Runs before the admin gate on purpose — it
+                // touches no engine, firewall or network state.
+                string folder = args.Length > 1 ? args[1]
+                    : Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "screenshots");
+                try
+                {
+                    if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                        AttachConsole(-1);
+                }
+                catch { }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                return ScreenshotHarness.Run(folder);
+            }
 
             foreach (string a in args)
             {

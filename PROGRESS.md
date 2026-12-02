@@ -1,5 +1,110 @@
 # Jusur Clean v2 — Build Progress
 
+## 1.0.3 2026-12-02 — dialog/interface repair, measured from the owner's screenshots
+The owner supplied ground-truth screenshots of 1.0.2 on his real
+Windows (1920×1080, scaled display) with measured defects A–G and
+ordered work from measurements («اعتمد على القياسات و الفهم»). Each
+defect traced to its code cause:
+- A (header buttons overflow the LEFT edge even maximized; button
+  text vertically sheared, buttons ≈28px): MainForm.BuildHeader put
+  the buttons in an AutoSize FlowLayoutPanel (WrapContents=false)
+  inside an AutoSize table column beside an AutoSize brand column.
+  TableLayoutPanel never shrinks AutoSize columns, so when the two
+  preferred widths summed past the window the layout spilled left
+  under RTL mirroring. HeaderButton metrics (MinimumSize height 38,
+  vertical Padding 4) also undercut Tajawal/Cairo glyph extents.
+  Fix: the buttons column is Percent and the panel is Dock=Fill with
+  WrapContents=true (wraps to a second row; the brand can never be
+  ridden over); button MinimumSize height 46, vertical Padding 9.
+- B (instant-state panel shows ONE row; the other seven spill over
+  the summary section as ghost text): BuildInstantState wrapped its
+  (honest) AutoSize-row grid in a GroupBox placed in an AutoSize row
+  of the root table. On .NET Framework a GroupBox with
+  AutoSize=false reports its DEFAULT size (200×100) as its preferred
+  size, so the row allotted ~100px to eight rows of content; the
+  grid overflowed its box and painted across the next section. This
+  CONTRADICTS the 1.0.1 "by construction" assumption: the inner
+  grids were fine — the measuring container was the lie, and mono's
+  GroupBox measures children honestly, which is why every sandbox
+  probe passed while the owner's screen failed. Fix: GroupBox and
+  Panel wrappers are eliminated from every measured path in
+  MainForm; each section is a pure TableLayoutPanel card (title row
+  + content, white on a light-gray form), frames drawn by
+  CellBorderStyle on the inner grids (pipeline cells, summary
+  tiles), never by Panels.
+- C (summary tiles clip the "0" glyphs at the bottom; labels cut):
+  the same upstream cause as B — tile Panel wrappers (default-size
+  preferred height) inside a GroupBox measured at ~100px total.
+  Fix: tiles are bare two-row tables inside a CellBorderStyle grid.
+- D (events grid column header slightly clipped at the top): the
+  grid's table filled the events GroupBox edge-to-edge, so the
+  header row rode under the box's title chrome. Fix: the section
+  title is its own row now, and the grid table carries 4px of top
+  padding.
+- E (wizard steps show only the name column; horizontal scrollbar):
+  WizardForm's ListView with fixed columns (64/200/316 design px,
+  multiplied by a DpiScale() hack) — 580 design px of columns
+  exceeded the list's width at his scaling and pushed detail/status
+  out. Fix: the ListView and DpiScale() are deleted; the steps are
+  a TableLayoutPanel grid (status glyph / AutoSize name column /
+  wrapping detail label), rows grow with wrapped text.
+- F (wizard intro clipped mid-sentence at the left edge): the intro
+  Label had AutoSize=true with NO MaximumSize — an uncapped AutoSize
+  label measures single-line and never wraps. Fix: MaximumSize
+  (620, 0) caps on the intro and the password label.
+- G (password TextBox extends past the dialog's left edge; the
+  ~640px dialog smaller than its content): FixedDialog 640×520
+  whose root Percent row hosted the oversized ListView; the
+  horizontal overflow dragged the following rows out with it under
+  RTL. Fix: the content fits by construction (grid), the dialog is
+  660×560 (ClientSize = MinimumSize), and the password field has a
+  MinimumSize width inside the same grid discipline.
+- SettingsForm rebuilt: the 4 NumericUpDown are deleted (WinForms
+  RTL mirroring tears their spinners apart on real Windows — the
+  owner's 02:56 screenshot). Numeric settings are Latin-digit
+  TextBoxes (LTR content) validated by the new pure helper
+  IntField.Check (Config.cs; ranges taken from JusurConfig.Validate:
+  ports 1–65535, tunnel interval 30–3600, guard grace 10–3600);
+  every problem lands in an inline feedback label (red; success is
+  green and the dialog closes itself) — no message boxes anywhere
+  in the dialog. CheckBoxes: one per AutoSize row, AutoSize=true,
+  full text on the box itself, MaximumSize wrap cap, generous
+  padding. Root table AutoScroll=true; label column Absolute 245
+  (a real minimum width); fields MinimumSize width 170; form
+  MinimumSize 560×520.
+- MainForm MinimumSize unchanged (1000×680 design units, scaled by
+  the OS): the events row remains the root's Percent shock absorber,
+  so at minimum size the grid yields space instead of rows colliding.
+- NEW `--screenshot <folder>` mode (Program.cs dispatch before the
+  admin gate; ScreenshotHarness.cs): builds the dashboard (via a
+  TrayContext over a stub, never-started AppManager with
+  FirstRunCompleted forced on), the wizard and the settings dialog
+  off-screen and DrawToBitmaps each to PNG — the dashboard at its
+  default size AND at MinimumSize (the header-wrap shot). Purpose:
+  layout verdicts from real .NET Framework pixels on the owner's
+  machine. Sandbox caveat, reproduced minimally: mono's libgdiplus
+  cannot measure PrivateFontCollection fonts (FontFamilyNotFound
+  inside XplatUI.GetAutoScaleSize during Form.OnFontChanged), so
+  the mono proof run uses UiFonts' system-font fallback (no
+  assets/fonts beside the exe) and mono's DrawToBitmap paints
+  mostly backgrounds; the mode ran clean and wrote 4 non-empty
+  PNGs (mainform 1168×827, mainform-min 1000×680, wizard 666×585,
+  settings 606×665). On Windows the same mode renders with the
+  real Tajawal/Cairo fonts. The dialogs are therefore NOT claimed
+  pixel-verified from this sandbox — the owner's --screenshot run
+  is the verdict.
+- Selftest: 91 passed, 0 failed (was 75): +16 settings.num-* cases
+  against IntField.Check (valid / trim / leading zero / empty /
+  blank / alpha / negative / Arabic-Indic digits rejected /
+  below-min / at-max / above-max / interval min+below / grace
+  min+max / huge). Compile clean at langversion 7.2 AND 5. Hook
+  DLLs rebuilt with the pinned Zig — SHA-256 identical to 1.0.2
+  (source unchanged). Jusur.exe SHA-256 e097f016… (update/manifest.json).
+- Also superseded: the "BLOCKED ON ONE OWNER CLICK" note in the
+  1.0.2 entry below — the owner created Jusur-App, the staged tree
+  was pushed (main @ 11b45255) and the channel was verified live,
+  unauthenticated, the same night.
+
 ## 1.0.2 2026-12-02 — defects C + D fixed; ONE new home: Jusur-App
 Owner order: «ارفعه على مستودع جديد كامل وانس المستودعات القديمة —
 ارفع فقط تطبيقنا الجديد الاحترافي». The old repos are frozen from

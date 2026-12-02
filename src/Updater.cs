@@ -34,7 +34,7 @@ namespace Jusur
         // installer\Jusur.iss (MyAppVersion), src\app.manifest
         // (assemblyIdentity version) and update\manifest.json must all
         // carry this same value; bump all of them together.
-        public const string Current = "1.0.2";
+        public const string Current = "1.0.3";
     }
 
     public sealed class UpdateFileEntry
