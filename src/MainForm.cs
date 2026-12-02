@@ -177,6 +177,7 @@ namespace Jusur
         {
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
+            t.AutoSize = true; t.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
             t.ColumnCount = 3;
             t.RowCount = 2;
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -304,6 +305,7 @@ namespace Jusur
         {
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
+            t.AutoSize = true; t.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
             t.ColumnCount = 2;
             t.RowCount = 1;
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
@@ -330,6 +332,7 @@ namespace Jusur
         {
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
+            t.AutoSize = true; t.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
             t.BackColor = UiColors.Navy;
             t.ColumnCount = 2;
             t.RowCount = 1;
@@ -441,6 +444,7 @@ namespace Jusur
         {
             TableLayoutPanel s = new TableLayoutPanel();
             s.Dock = DockStyle.Fill;
+            s.AutoSize = true; s.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
             s.BackColor = Color.White;
             s.ColumnCount = 1;
             s.RowCount = 2;
@@ -475,6 +479,7 @@ namespace Jusur
         {
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
+            t.AutoSize = true; t.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
             t.ColumnCount = 5;
             t.RowCount = 1;
             t.CellBorderStyle = TableLayoutPanelCellBorderStyle.Single;
@@ -486,6 +491,7 @@ namespace Jusur
             {
                 TableLayoutPanel inner = new TableLayoutPanel();
                 inner.Dock = DockStyle.Fill;
+                inner.AutoSize = true; inner.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
                 inner.ColumnCount = 1;
                 inner.RowCount = 2;
                 inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -530,6 +536,7 @@ namespace Jusur
         {
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
+            t.AutoSize = true; t.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
             t.ColumnCount = 2;
             t.RowCount = 1;
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -544,6 +551,7 @@ namespace Jusur
         {
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
+            t.AutoSize = true; t.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
             t.ColumnCount = 1;
             t.RowCount = 4;
             for (int i = 0; i < 4; i++) t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -558,6 +566,7 @@ namespace Jusur
         {
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
+            t.AutoSize = true; t.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
             t.ColumnCount = 4;
             t.RowCount = 1;
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -616,6 +625,7 @@ namespace Jusur
         {
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
+            t.AutoSize = true; t.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
             t.ColumnCount = 2;
             t.RowCount = 1;
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -643,6 +653,7 @@ namespace Jusur
         {
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
+            t.AutoSize = true; t.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
             t.ColumnCount = 2;
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 66));
@@ -687,6 +698,7 @@ namespace Jusur
         {
             TableLayoutPanel t = new TableLayoutPanel();
             t.Dock = DockStyle.Fill;
+            t.AutoSize = true; t.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
             t.ColumnCount = 2;
             t.RowCount = 1;
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -695,6 +707,7 @@ namespace Jusur
 
             TableLayoutPanel tiles = new TableLayoutPanel();
             tiles.Dock = DockStyle.Fill;
+            tiles.AutoSize = true; tiles.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
             tiles.ColumnCount = 4;
             tiles.RowCount = 1;
             tiles.CellBorderStyle = TableLayoutPanelCellBorderStyle.Single;
@@ -708,6 +721,7 @@ namespace Jusur
 
             TableLayoutPanel nt = new TableLayoutPanel();
             nt.Dock = DockStyle.Fill;
+            nt.AutoSize = true; nt.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
             nt.ColumnCount = 2;
             nt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36));
             nt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 64));
@@ -729,6 +743,7 @@ namespace Jusur
             // in 1.0.2 (defect C). The frame is the grid's cell border.
             TableLayoutPanel inner = new TableLayoutPanel();
             inner.Dock = DockStyle.Fill;
+            inner.AutoSize = true; inner.AutoSizeMode = AutoSizeMode.GrowAndShrink;   // 1.0.8: explicit, so AutoSize parent rows honor the real height
             inner.ColumnCount = 1;
             inner.RowCount = 2;
             inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));

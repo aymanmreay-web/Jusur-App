@@ -895,6 +895,7 @@ namespace Jusur
                                 string img;
                                 if (!imageOf.TryGetValue(kv.Key, out img)) img = "?";
                                 string detail = "pid " + kv.Key + " (" + img + ") — " + kv.Value;
+                                detail += " | " + ProcessTree.Describe(kv.Key, snap);
                                 string tail = Hooks.HookLogTail(kv.Key);
                                 if (tail.Length > 0) detail += " | hook log: " + tail;
                                 Events.Add("wa_hook_failed", "warn", rt.Which, detail);
@@ -929,7 +930,8 @@ namespace Jusur
                 }
                 if (leak != null)
                 {
-                    Events.Add("leak_detected", "error", rt.Which, leak.RemoteAddress + ":" + leak.RemotePort + " (pid " + leak.Pid + ")");
+                    Events.Add("leak_detected", "error", rt.Which, leak.RemoteAddress + ":" + leak.RemotePort + " (pid " + leak.Pid + ") — "
+                        + ProcessTree.Describe(leak.Pid, snap));
                     CutApp(rt, snap, "wa_cut_leak", leak.RemoteAddress + ":" + leak.RemotePort);
                     return;
                 }

@@ -1,5 +1,60 @@
 # Jusur Clean v2 — Build Progress
 
+## 1.0.8 2026-12-02 — 1.0.7 did NOT fix the leak; forensics + layout (new session, read this first)
+
+### Status (handoff)
+- The 1.0.7 hypothesis (missing S-1-15-2-2 grant) is **not confirmed**: the
+  owner's live 1.0.7 report (06:10-06:11) still shows `LoadLibraryW returned
+  NULL` for 5 msedgewebview2.exe children, plus NEW `VirtualAllocEx` /
+  `CreateRemoteThread` **win32 5 (access denied)** for 3 more. Access denied
+  on the process itself cannot be fixed by an ACL on the hook folder.
+- The leak (52.97.53.242:443, pid 7608) is NOT in the failed-injection list,
+  and every leaked address in every report (52.96.*, 52.97.*, 40.104.*,
+  150.171.*) is Microsoft 365/Exchange space. It may be a WebView2/Windows
+  process wrongly counted in the forest, or an un-attempted child. UNKNOWN
+  until the process name is logged - that is what 1.0.8 adds.
+- Tunnel, firewall lock and fail-closed cut all work; WhatsApp Beta is still
+  killed on the first direct connection.
+
+### Done in 1.0.8
+1. `ProcessTree.Describe(pid, snapshot)`: image, parent (pid + image),
+   command line (cut at 300 chars). Appended to every `leak_detected` and
+   `wa_hook_failed` event detail (AppManager.cs). Selftest: describe.fields,
+   describe.unknown-pid, describe.truncates.
+2. MainForm: every nested TableLayoutPanel now has AutoSize=true +
+   GrowAndShrink (15 places). Cause of the clipped dashboard panels in the
+   owner's screenshot: AutoSize parent rows ignore AutoSize=false child
+   tables on .NET Framework. mono cannot reproduce it, so this is UNVERIFIED
+   on real Windows - the owner must look at the dashboard after building.
+3. Version 1.0.8 (Updater.cs, app.manifest, Jusur.iss, build-setup.ps1,
+   JusurHook.c HOOK_VERSION).
+- Verified in sandbox: mcs langversion 5 and 7.2 compile clean; selftest
+  126 passed / 0 failed (was 124).
+
+### Dropped / not done (and why)
+- Update-relaunch "port in use" (03:21:02): ALREADY fixed in 1.0.4+
+  (RunBindWithRetry 10 s + ApplyUpdate honors the 60 s exit wait). That log
+  line came from 1.0.3. Nothing to do.
+- `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--proxy-server=...`: NOT implemented.
+  WhatsApp is launched through `IApplicationActivationManager.ActivateApplication`
+  (Activation.cs); a brokered packaged-app launch does NOT inherit the caller's
+  environment, so setting the variable in Jusur's process does nothing. The
+  only working routes are machine-wide and persistent: HKCU\Environment (hits
+  every WebView2 app) or the per-exe policy value under
+  HKCU\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments
+  (needs the exact exe name and cleanup on stop/crash). Needs an owner decision.
+
+### Next steps for whoever continues
+1. Owner builds 1.0.8 (git pull + installer\build-setup.ps1), runs WhatsApp
+   Beta from Jusur, sends the new report: the leak/hook-failed lines now name
+   the process, parent and command line.
+2. From that: if leakers are msedgewebview2 children -> decide the registry
+   policy route above. If they are unrelated Microsoft processes -> tighten
+   `ProcessTree.ForestOf` (the command-line family-name tie may be too broad)
+   instead of injecting.
+3. Check the dashboard layout visually (see item 2 above).
+- `update/manifest.json` deliberately NOT touched (needs real built hashes).
+
 ## 1.0.7 2026-12-02 — the actual root cause of the WebView2 leak (new session, continuing 1.0.6)
 
 ### Why this round exists

@@ -190,6 +190,35 @@ namespace Jusur
             finally { NativeMethods.CloseHandle(h); }
         }
 
+        // Forensic one-liner for a pid: image, parent (pid + image) and a
+        // truncated command line. Added 1.0.8: field reports only carried
+        // "pid N", so leaks from msedgewebview2 children vs. unrelated
+        // Microsoft 365 processes could not be told apart.
+        public static string Describe(int pid, List<ProcInfo> snapshot)
+        {
+            return Describe(pid, snapshot, delegate (int p) { return GetCommandLine(p); });
+        }
+
+        public static string Describe(int pid, List<ProcInfo> snapshot, Func<int, string> commandLineOf)
+        {
+            string image = "?";
+            int parent = 0;
+            string parentImage = "?";
+            if (snapshot != null)
+            {
+                foreach (ProcInfo p in snapshot)
+                    if (p.Pid == pid) { image = p.ExeName; parent = p.ParentPid; break; }
+                if (parent > 0)
+                    foreach (ProcInfo p in snapshot)
+                        if (p.Pid == parent) { parentImage = p.ExeName; break; }
+            }
+            string cmd = null;
+            try { cmd = commandLineOf(pid); } catch { }
+            if (string.IsNullOrEmpty(cmd)) cmd = "(unreadable)";
+            else if (cmd.Length > 300) cmd = cmd.Substring(0, 300) + "...";
+            return "image=" + image + "; parent=" + parent + " (" + parentImage + "); cmd=" + cmd;
+        }
+
         // Pure matcher (selftested): does this command line mention the
         // token (case-insensitive)? Used to tie msedgewebview2.exe
         // processes to an app through the package family name embedded

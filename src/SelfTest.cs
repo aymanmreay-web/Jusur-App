@@ -752,6 +752,19 @@ namespace Jusur
             Check("forest.cmdline-other-app", !ProcessTree.CommandLineMentions(wv, "5319275A.WhatsAppDesktop_cv1g1gvanyjgm"));
             Check("forest.cmdline-null", !ProcessTree.CommandLineMentions(null, fam) && !ProcessTree.CommandLineMentions(wv, ""));
 
+            // 1.0.8 forensics: leak/hook-failure events carry image,
+            // parent and a truncated command line.
+            List<ProcInfo> dsnap = new List<ProcInfo>();
+            dsnap.Add(new ProcInfo { Pid = 10, ParentPid = 1, ExeName = "WhatsApp.Root.exe" });
+            dsnap.Add(new ProcInfo { Pid = 20, ParentPid = 10, ExeName = "msedgewebview2.exe" });
+            string d1 = ProcessTree.Describe(20, dsnap, delegate (int pid) { return wv; });
+            Check("describe.fields", d1.Contains("image=msedgewebview2.exe") && d1.Contains("parent=10 (WhatsApp.Root.exe)")
+                && d1.Contains("--webview-exe-name=WhatsApp.Root.exe"), d1);
+            string d2 = ProcessTree.Describe(99, dsnap, delegate (int pid) { return null; });
+            Check("describe.unknown-pid", d2.Contains("image=?") && d2.Contains("(unreadable)"), d2);
+            string d3 = ProcessTree.Describe(20, dsnap, delegate (int pid) { return new string('x', 900); });
+            Check("describe.truncates", d3.Length < 500 && d3.EndsWith("..."), d3.Length.ToString());
+
             // Forest composition with synthetic providers: root tree +
             // install-folder process + command-line-tied WebView2 whose
             // parent is NOT in the tree (the reparented-orphan case);

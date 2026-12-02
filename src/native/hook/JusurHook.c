@@ -41,7 +41,7 @@
 #pragma comment(lib, "crypt32.lib")
 #endif
 
-#define HOOK_VERSION "JusurHook 1.0.7"
+#define HOOK_VERSION "JusurHook 1.0.8"
 
 __declspec(dllexport) const char* JusurHookVersion(void) { return HOOK_VERSION; }
 
