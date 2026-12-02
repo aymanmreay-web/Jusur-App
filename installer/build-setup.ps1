@@ -1,4 +1,4 @@
-# Jusur clean build (build-time only; the product itself is compiled code).
+﻿# Jusur clean build (build-time only; the product itself is compiled code).
 #
 # Steps, each verified, honest exit code on any failure:
 #   1. Compile Jusur.exe with the .NET Framework C# compiler (x64).
@@ -12,8 +12,31 @@
 #      SHA256 next to it.
 #
 # Run from anywhere:  powershell -ExecutionPolicy Bypass -File installer\build-setup.ps1
+# If started in a non-elevated shell, the script relaunches itself
+# elevated (step 4 cannot launch the requireAdministrator Jusur.exe
+# otherwise) and the non-elevated instance exits immediately.
 
 $ErrorActionPreference = 'Stop'
+
+# ---------------------------------------------------------------- Elevation gate
+# Jusur.exe carries a requireAdministrator manifest, so step 4's
+# Start-Process on the freshly built exe is refused outright from a
+# non-elevated shell ("The requested operation requires elevation")
+# and the build would die after the expensive steps already succeeded.
+# Relaunch this same script, with the same arguments, elevated.
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Host 'أُعيد التشغيل بصلاحيات المسؤول — أكمل في النافذة الجديدة (relaunching elevated — continue in the new window)'
+    $relaunchArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + $MyInvocation.MyCommand.Path + '"'
+    foreach ($a in $args) { $relaunchArgs += ' "' + $a + '"' }
+    try {
+        Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $relaunchArgs -WorkingDirectory (Get-Location).Path | Out-Null
+    } catch {
+        Write-Host 'BUILD FAILED: administrator rights are required to build Jusur; the elevation prompt was declined.'
+        exit 1
+    }
+    exit 0
+}
 
 $installerDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root         = Split-Path -Parent $installerDir

@@ -145,6 +145,11 @@ build — git pull + installer\build-setup.ps1 on his PC (real csc);
 every owner-built version ran, every sandbox-built channel binary
 failed on his machine in the 1.0.3–1.0.5 rounds. The channel copy
 above is for the record/future.
+POSTSCRIPT 2026-12-02: build-setup.ps1 gained a top-of-script
+elevation gate (self-relaunch via RunAs when started unelevated) —
+the owner's first 1.0.6 build died at the step-4 selftest because
+Jusur.exe's requireAdministrator manifest cannot be Start-Process'd
+from a plain shell; script-only change, no version bump.
 
 
 ## 1.0.5 2026-12-02 — hotfix: Framework-missing API killed every launch
