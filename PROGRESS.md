@@ -1,5 +1,56 @@
 # Jusur Clean v2 — Build Progress
 
+## NEXT STAGE (registered 2026-12-02, NOT built) — 1.0.4 «متصفح كروم المحمي»
+Owner staging order (2026-12-02 03:15): «لازم مراحل العمل» — ship
+1.0.3 (interface) ALONE; this stage begins only after the owner
+verifies 1.0.3 on his machine and approves it. The spec is recorded
+here so nothing agreed is lost; none of it is built yet.
+- Feature: launch one of the user's EXISTING Chrome profiles
+  through Jusur. «محمي من الـVPN» (owner-confirmed meaning): the
+  browser exits DIRECTLY through Jusur (Syrian route), shielded
+  from Urban VPN. Jusur's own hook does the forcing — no
+  extensions, no external tools, no proxy flags (Chrome cannot do
+  SOCKS auth; the hook carries the engine's credentials itself).
+- Profile enumeration: parse %LocalAppData%\Google\Chrome\User
+  Data\Local State JSON → profile.info_cache (key = profile
+  directory: Default, Profile 1, Profile 4, …; value name =
+  display name). chrome.exe located via registry App Paths plus
+  the standard per-user/per-machine paths. Missing Chrome or no
+  profiles → the card shows an honest empty state («كروم غير
+  موجود على هذا الجهاز»).
+- Dashboard card «متصفح كروم المحمي» (same construction discipline
+  as 1.0.3 — grids, AutoSize, no absolute positioning, no
+  ListView/NumericUpDown): a ComboBox listing the found profiles
+  by display name (directory shown as subtext/detail), تشغيل /
+  إيقاف buttons, a state line (stopped / running + hooked-process
+  count for that Chrome tree), and the honest subtext: «يخرج عبر
+  جسور مباشرة — إن توقف المحرك يتعطل المتصفح ولا يتسرب عبر VPN».
+- Persistence: the chosen profile directory is stored in
+  JusurConfig (roundtrip-covered) and pre-selected on start.
+- Launch: start chrome.exe SUSPENDED with
+  --profile-directory="<dir>" (default user-data dir), inject the
+  hook DLL (64-bit; the 32-bit DLL exists if ever needed) using
+  the SAME injector the WhatsApp path uses, then resume. Children
+  inherit via the hook's CreateProcess interception. The root PID
+  is tracked in AppManager alongside the WhatsApp tracking. If
+  that profile is already running OUTSIDE Jusur (chrome.exe alive
+  with the same profile and NO hook marker Local\JusurHook-<pid>),
+  do not launch a twin — the card reports honestly («يعمل خارج
+  جسور — أغلقه أولاً لتشغيله محمياً»).
+- Stop: graceful — CloseMainWindow on the root process, escalate
+  to tree-kill only after a timeout; clear the tracked state.
+- Scope guards: Chrome is NOT added to the firewall lock set and
+  is NOT treated as a guard violation when absent/stopped; the
+  guard's leak logic stays WhatsApp-only. Engine death fails the
+  hooked Chrome closed inherently (its connects fail) — no extra
+  code beyond not adding fallbacks.
+- Selftest: Local State parsing (synthetic JSON: Default +
+  Profile 1 + Profile 4 → names/dirs; malformed JSON → empty, no
+  throw), chosen-profile config roundtrip, launch-argument
+  construction. Suite stays fully green; compile clean at
+  langversion 7.2 AND 5. Ship as 1.0.4 via the update channel
+  with unauthenticated verification, as its own stage.
+
 ## 1.0.3 2026-12-02 — dialog/interface repair, measured from the owner's screenshots
 The owner supplied ground-truth screenshots of 1.0.2 on his real
 Windows (1920×1080, scaled display) with measured defects A–G and
